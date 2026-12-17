@@ -5,9 +5,18 @@ import '../services/authentication_service.dart';
 import 'login_screen.dart';
 
 class AuthGate extends StatelessWidget {
-  const AuthGate({required this.authenticationService, super.key});
+  const AuthGate({
+    required this.authenticationService,
+    this.homeBuilder,
+    super.key,
+  });
 
   final AuthenticationService authenticationService;
+
+  /// Builds the screen shown after sign-in. It receives a sign-out callback.
+  /// When omitted, a simple welcome screen with a log out button is shown.
+  final Widget Function(BuildContext context, Future<void> Function() signOut)?
+  homeBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -37,6 +46,11 @@ class AuthGate extends StatelessWidget {
         final user = snapshot.data;
         if (user == null) {
           return LoginScreen(authenticationService: authenticationService);
+        }
+
+        final builder = homeBuilder;
+        if (builder != null) {
+          return builder(context, authenticationService.signOut);
         }
 
         return _AuthenticatedContent(

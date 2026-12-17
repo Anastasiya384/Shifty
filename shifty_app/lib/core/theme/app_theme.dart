@@ -12,7 +12,11 @@ class AppTheme {
       seedColor: forestGreen,
       brightness: Brightness.light,
       primary: forestGreen,
+      onPrimary: Colors.white,
+      secondary: sage,
       surface: canvas,
+      onSurface: ink,
+      outline: outline,
       error: const Color(0xFFB3261E),
     );
 
@@ -26,10 +30,7 @@ class AppTheme {
           fontSize: 28,
           fontWeight: FontWeight.w700,
         ),
-        titleMedium: TextStyle(
-          color: ink,
-          fontWeight: FontWeight.w600,
-        ),
+        titleMedium: TextStyle(color: ink, fontWeight: FontWeight.w600),
         bodyMedium: TextStyle(color: ink),
       ),
       inputDecorationTheme: InputDecorationTheme(
