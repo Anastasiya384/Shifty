@@ -1,14 +1,408 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as path;
 import 'package:shifty_app/models/dashboard_data.dart';
+import 'package:shifty_app/models/weekly_template.dart';
 import 'package:shifty_app/screens/home_screen.dart';
+import 'package:shifty_app/screens/weekly_template_screen.dart';
 import 'package:shifty_app/services/dashboard_repository.dart';
 import 'package:shifty_app/services/local_dashboard_repository.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
   setUpAll(sqfliteFfiInit);
+
+  test('version-one database upgrades without losing company data', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'shifty_weekly_template_migration_',
+    );
+    final databasePath = path.join(directory.path, 'legacy.db');
+    final legacyDatabase = await databaseFactoryFfi.openDatabase(
+      databasePath,
+      options: OpenDatabaseOptions(
+        version: 1,
+        onCreate: (db, version) async {
+          await db.execute('''
+            CREATE TABLE companies (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL
+            )
+          ''');
+          await db.insert('companies', {'id': 'company_1', 'name': 'Kavarna1'});
+        },
+      ),
+    );
+    await legacyDatabase.close();
+
+    final repository = LocalDashboardRepository(
+      factory: databaseFactoryFfi,
+      databasePath: databasePath,
+      clock: () => DateTime(2026, 12, 17),
+    );
+    try {
+      final overview = await repository.loadWeeklyTemplateOverview('company_1');
+      expect(overview.workRoles.map((role) => role.name), [
+        'Vloga1',
+        'Vloga2',
+        'Vloga3',
+      ]);
+      expect(overview.companyHours, hasLength(7));
+    } finally {
+      await repository.close();
+      await databaseFactoryFfi.deleteDatabase(databasePath);
+      await directory.delete();
+    }
+  });
+
+  test('version-two role counts migrate to individual shifts', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'shifty_weekly_template_v2_migration_',
+    );
+    final databasePath = path.join(directory.path, 'legacy.db');
+    final legacyDatabase = await databaseFactoryFfi.openDatabase(
+      databasePath,
+      options: OpenDatabaseOptions(
+        version: 2,
+        onCreate: (db, version) async {
+          await db.execute(
+            'CREATE TABLE companies (id TEXT PRIMARY KEY, name TEXT NOT NULL)',
+          );
+          await db.execute('''
+            CREATE TABLE work_roles (
+              id TEXT PRIMARY KEY,
+              company_id TEXT NOT NULL,
+              name TEXT NOT NULL
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE weekly_templates (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              company_id TEXT NOT NULL,
+              name TEXT NOT NULL
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE template_shifts (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              template_id INTEGER NOT NULL,
+              weekday INTEGER NOT NULL,
+              start_minute INTEGER NOT NULL,
+              end_minute INTEGER NOT NULL
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE template_shift_roles (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              template_shift_id INTEGER NOT NULL,
+              work_role_id TEXT NOT NULL,
+              headcount INTEGER NOT NULL
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE company_working_hours (
+              company_id TEXT NOT NULL,
+              weekday INTEGER NOT NULL,
+              start_minute INTEGER,
+              end_minute INTEGER,
+              is_closed INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY (company_id, weekday)
+            )
+          ''');
+          await db.insert('companies', {'id': 'company_1', 'name': 'Kavarna1'});
+          await db.insert('work_roles', {
+            'id': 'work_role_1',
+            'company_id': 'company_1',
+            'name': 'Vloga1',
+          });
+          await db.insert('weekly_templates', {
+            'id': 1,
+            'company_id': 'company_1',
+            'name': 'Stara šablona',
+          });
+          await db.insert('template_shifts', {
+            'id': 1,
+            'template_id': 1,
+            'weekday': DateTime.monday,
+            'start_minute': 9 * 60,
+            'end_minute': 14 * 60,
+          });
+          await db.insert('template_shift_roles', {
+            'template_shift_id': 1,
+            'work_role_id': 'work_role_1',
+            'headcount': 2,
+          });
+        },
+      ),
+    );
+    await legacyDatabase.close();
+
+    final repository = LocalDashboardRepository(
+      factory: databaseFactoryFfi,
+      databasePath: databasePath,
+    );
+    try {
+      final overview = await repository.loadWeeklyTemplateOverview('company_1');
+      final migratedShifts = overview.templates.single.shifts;
+      expect(migratedShifts, hasLength(2));
+      expect(
+        migratedShifts.map(
+          (shift) => (shift.roleId, shift.startMinute, shift.endMinute),
+        ),
+        everyElement(('work_role_1', 9 * 60, 14 * 60)),
+      );
+    } finally {
+      await repository.close();
+      await databaseFactoryFfi.deleteDatabase(databasePath);
+      await directory.delete();
+    }
+  });
+
+  test('weekly templates persist and create unassigned shifts once', () async {
+    final repository = _createRepository();
+    addTearDown(repository.close);
+    final overview = await repository.loadWeeklyTemplateOverview('company_1');
+    final role = overview.workRoles.first;
+
+    expect(overview.companyHours, hasLength(7));
+    expect(
+      overview.companyHours.every(
+        (day) =>
+            !day.isClosed && day.startMinute == null && day.endMinute == null,
+      ),
+      isTrue,
+    );
+    expect(overview.workRoles.map((item) => item.name), [
+      'Vloga1',
+      'Vloga2',
+      'Vloga3',
+    ]);
+
+    await repository.saveCompanyHours('company_1', [
+      CompanyDayHours(
+        weekday: 1,
+        startMinute: 22 * 60,
+        endMinute: 3 * 60,
+        isClosed: false,
+      ),
+      for (var weekday = 2; weekday <= 7; weekday++)
+        CompanyDayHours(
+          weekday: weekday,
+          startMinute: null,
+          endMinute: null,
+          isClosed: false,
+        ),
+    ]);
+    final templateId = await repository.saveWeeklyTemplate(
+      'company_1',
+      WeeklyTemplate(
+        id: null,
+        name: 'Nočni teden',
+        shifts: [
+          WeeklyTemplateShift(
+            weekday: DateTime.monday,
+            startMinute: 9 * 60,
+            endMinute: 14 * 60,
+            roleId: role.id,
+            roleName: role.name,
+          ),
+          WeeklyTemplateShift(
+            weekday: DateTime.monday,
+            startMinute: 9 * 60,
+            endMinute: 18 * 60,
+            roleId: role.id,
+            roleName: role.name,
+          ),
+          WeeklyTemplateShift(
+            weekday: DateTime.monday,
+            startMinute: 18 * 60,
+            endMinute: 21 * 60,
+            roleId: role.id,
+            roleName: role.name,
+          ),
+          WeeklyTemplateShift(
+            weekday: DateTime.tuesday,
+            startMinute: 22 * 60,
+            endMinute: 3 * 60,
+            roleId: role.id,
+            roleName: role.name,
+          ),
+        ],
+      ),
+    );
+
+    final refreshedOverview = await repository.loadWeeklyTemplateOverview(
+      'company_1',
+    );
+    expect(refreshedOverview.companyHours.first.startMinute, 22 * 60);
+    expect(refreshedOverview.companyHours.first.endMinute, 3 * 60);
+    expect(refreshedOverview.templates.single.name, 'Nočni teden');
+    expect(
+      refreshedOverview.templates.single.shifts
+          .map((shift) => shift.durationMinutes)
+          .toList(),
+      [5 * 60, 9 * 60, 3 * 60, 5 * 60],
+    );
+    await expectLater(
+      repository.saveWeeklyTemplate(
+        'company_1',
+        WeeklyTemplate(
+          id: null,
+          name: 'nočni teden',
+          shifts: [
+            WeeklyTemplateShift(
+              weekday: DateTime.monday,
+              startMinute: 8 * 60,
+              endMinute: 16 * 60,
+              roleId: role.id,
+              roleName: role.name,
+            ),
+          ],
+        ),
+      ),
+      throwsA(isA<StateError>()),
+    );
+
+    final monday = DateTime(2027, 3, 8);
+    final count = await repository.createScheduleFromTemplate(
+      companyId: 'company_1',
+      templateId: templateId,
+      selectedDate: monday,
+    );
+    expect(count, 4);
+
+    final administrator = (await repository.loadUsers()).first;
+    final generatedShifts = (await repository.loadDashboard(administrator))
+        .shifts
+        .where(
+          (shift) =>
+              !shift.startsAt.isBefore(monday) &&
+              shift.startsAt.isBefore(monday.add(const Duration(days: 7))),
+        )
+        .toList();
+    expect(generatedShifts, hasLength(4));
+    expect(generatedShifts.every((shift) => shift.employeeId == null), isTrue);
+    expect(
+      generatedShifts.map((shift) => (shift.startsAt, shift.endsAt)).toSet(),
+      {
+        (DateTime(2027, 3, 8, 9), DateTime(2027, 3, 8, 14)),
+        (DateTime(2027, 3, 8, 9), DateTime(2027, 3, 8, 18)),
+        (DateTime(2027, 3, 8, 18), DateTime(2027, 3, 8, 21)),
+        (DateTime(2027, 3, 9, 22), DateTime(2027, 3, 10, 3)),
+      },
+    );
+
+    await expectLater(
+      repository.createScheduleFromTemplate(
+        companyId: 'company_1',
+        templateId: templateId,
+        selectedDate: monday,
+      ),
+      throwsA(isA<StateError>()),
+    );
+  });
+
+  testWidgets('weekly template screens save hours and a named shift', (
+    tester,
+  ) async {
+    final repository = _FakeDashboardRepository();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: WeeklyTemplateScreen(
+          repository: repository,
+          companyId: 'company_1',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Uredi delovni čas podjetja'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(CheckboxListTile).first);
+    await tester.scrollUntilVisible(
+      find.text('Shrani delovni čas'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Shrani delovni čas'));
+    await tester.pumpAndSettle();
+    expect(find.text('Zaprto'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Dodaj šablono'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Shrani šablono'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Shrani šablono'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Šablone ni bilo mogoče ustvariti. Šablona mora biti poimenovana.',
+      ),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('weekly-template-name')),
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('weekly-template-name')),
+      'Običajen teden',
+    );
+    await tester.scrollUntilVisible(
+      find.byTooltip('Dodaj izmeno').first,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.byTooltip('Dodaj izmeno').first);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byType(DropdownButtonFormField<String>).first,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Vloga1').last);
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.text('Shrani šablono'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Shrani šablono'));
+    await tester.pumpAndSettle();
+    expect(find.text('Običajen teden'), findsOneWidget);
+    expect(find.textContaining('Vloga1 · 09:00–17:00'), findsOneWidget);
+
+    repository.scheduleCreationError = StateError(
+      'Izbrani teden že vsebuje izmene.',
+    );
+    await tester.scrollUntilVisible(
+      find.text('Ustvari urnik za izbrani teden'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.text('Ustvari urnik za izbrani teden'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ustvari urnik za izbrani teden'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Urnika ni bilo mogoče ustvariti. Izbrani teden že vsebuje izmene.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Bad state'), findsNothing);
+  });
 
   test('local database seeds and updates records', () async {
     final repository = _createRepository();
@@ -107,7 +501,7 @@ void main() {
     expect(find.text('Razpoložljivost'), findsOneWidget);
   });
 
-  testWidgets('admin More menu actions open a TO-DO page', (tester) async {
+  testWidgets('admin More opens the weekly template manager', (tester) async {
     await tester.pumpWidget(_localizedApp(_FakeDashboardRepository()));
     await tester.pumpAndSettle();
 
@@ -123,8 +517,8 @@ void main() {
     await tester.tap(find.text('Tedenska šablona'));
     await tester.pumpAndSettle();
 
-    expect(find.text('TO-DO'), findsOneWidget);
     expect(find.text('Tedenska šablona'), findsOneWidget);
+    expect(find.text('Uredi delovni čas podjetja'), findsOneWidget);
 
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
@@ -164,6 +558,24 @@ Widget _localizedApp(DashboardRepository repository) {
 
 /// Supplies database-shaped values for deterministic widget rendering tests.
 class _FakeDashboardRepository implements DashboardRepository {
+  final List<CompanyDayHours> _companyHours = [
+    for (var weekday = 1; weekday <= 7; weekday++)
+      CompanyDayHours(
+        weekday: weekday,
+        startMinute: null,
+        endMinute: null,
+        isClosed: false,
+      ),
+  ];
+  final List<WorkRole> _workRoles = const [
+    WorkRole(id: 'work_role_1', name: 'Vloga1'),
+    WorkRole(id: 'work_role_2', name: 'Vloga2'),
+    WorkRole(id: 'work_role_3', name: 'Vloga3'),
+  ];
+  final List<WeeklyTemplate> _templates = [];
+  int _nextTemplateId = 1;
+  Object? scheduleCreationError;
+
   static const _users = [
     AppUser(
       id: 'administrator_1',
@@ -218,4 +630,61 @@ class _FakeDashboardRepository implements DashboardRepository {
 
   @override
   Future<void> setShiftStarted(int shiftId, bool isStarted) async {}
+
+  @override
+  Future<WeeklyTemplateOverview> loadWeeklyTemplateOverview(
+    String companyId,
+  ) async {
+    return WeeklyTemplateOverview(
+      companyHours: List.of(_companyHours),
+      workRoles: _workRoles,
+      templates: List.of(_templates),
+    );
+  }
+
+  @override
+  Future<void> saveCompanyHours(
+    String companyId,
+    List<CompanyDayHours> openingHours,
+  ) async {
+    _companyHours
+      ..clear()
+      ..addAll(openingHours);
+  }
+
+  @override
+  Future<int> saveWeeklyTemplate(
+    String companyId,
+    WeeklyTemplate template,
+  ) async {
+    final id = template.id ?? _nextTemplateId++;
+    final index = _templates.indexWhere((item) => item.id == id);
+    final savedTemplate = WeeklyTemplate(
+      id: id,
+      name: template.name.trim(),
+      shifts: template.shifts,
+    );
+    if (index == -1) {
+      _templates.add(savedTemplate);
+    } else {
+      _templates[index] = savedTemplate;
+    }
+    return id;
+  }
+
+  @override
+  Future<void> deleteWeeklyTemplate(String companyId, int templateId) async {
+    _templates.removeWhere((template) => template.id == templateId);
+  }
+
+  @override
+  Future<int> createScheduleFromTemplate({
+    required String companyId,
+    required int templateId,
+    required DateTime selectedDate,
+  }) async {
+    final error = scheduleCreationError;
+    if (error != null) throw error;
+    return 0;
+  }
 }

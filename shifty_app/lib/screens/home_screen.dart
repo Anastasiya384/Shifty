@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/dashboard_data.dart';
 import '../services/dashboard_repository.dart';
 import '../services/local_dashboard_repository.dart';
+import 'weekly_template_screen.dart';
 
 /// Loads dashboard data from the repository and routes between app sections.
 class HomeScreen extends StatefulWidget {
@@ -158,6 +159,16 @@ class _HomeScreenState extends State<HomeScreen> {
         currentUser: user,
         companyName: data.companyName,
         onUserSelected: _selectUser,
+        onOpenWeeklyTemplate: () {
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => WeeklyTemplateScreen(
+                repository: _repository,
+                companyId: user.companyId,
+              ),
+            ),
+          );
+        },
       );
     }
     if (destination == 'Urnik' || destination == 'Moj urnik') {
@@ -747,12 +758,14 @@ class _MorePage extends StatelessWidget {
     required this.currentUser,
     required this.companyName,
     required this.onUserSelected,
+    required this.onOpenWeeklyTemplate,
   });
 
   final List<AppUser> users;
   final AppUser currentUser;
   final String companyName;
   final ValueChanged<AppUser> onUserSelected;
+  final VoidCallback onOpenWeeklyTemplate;
 
   @override
   Widget build(BuildContext context) {
@@ -834,7 +847,9 @@ class _MorePage extends StatelessWidget {
             padding: const EdgeInsets.only(bottom: 12),
             child: _MoreMenuItem(
               option: item,
-              onPressed: () => _openTodo(context, item.title),
+              onPressed: item.title == 'Tedenska šablona'
+                  ? onOpenWeeklyTemplate
+                  : () => _openTodo(context, item.title),
             ),
           ),
         ),
