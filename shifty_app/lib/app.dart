@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'screens/home_screen.dart';
 
-/// Starts the first dashboard and navigation prototype.
 class ShiftyApp extends StatelessWidget {
   const ShiftyApp({super.key});
 
@@ -11,6 +11,13 @@ class ShiftyApp extends StatelessWidget {
     return MaterialApp(
       title: 'Shifty',
       debugShowCheckedModeBanner: false,
+      locale: const Locale('sl'),
+      supportedLocales: const [Locale('sl')],
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
       theme: ThemeData(
         useMaterial3: true,
         scaffoldBackgroundColor: const Color(0xFFF9F8F3),
@@ -22,6 +29,7 @@ class ShiftyApp extends StatelessWidget {
           onSurface: Color(0xFF303B34),
           outline: Color(0xFFE0E2D8),
         ),
+        fontFamily: 'Roboto',
       ),
       home: const HomeScreen(),
     );

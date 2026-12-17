@@ -1,70 +1,188 @@
 import 'package:flutter/material.dart';
 
-/// Selects which prototype dashboard and menu to display.
-enum _Role { administrator, worker }
+import '../models/dashboard_data.dart';
+import '../services/dashboard_repository.dart';
+import '../services/local_dashboard_repository.dart';
 
-/// Displays the initial admin/worker home screens and bottom navigation.
+/// Loads dashboard values from the local repository and routes app sections.
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.repository});
+
+  final DashboardRepository? repository;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  _Role _role = _Role.administrator;
+  late final DashboardRepository _repository =
+      widget.repository ?? LocalDashboardRepository();
+  List<AppUser> _users = [];
+  AppUser? _currentUser;
+  DashboardData? _data;
+  Object? _error;
+  bool _isLoading = true;
+  bool _isEmpty = false;
   int _selectedIndex = 0;
 
-  /// Provides the destinations visible to the active prototype role.
-  List<_Destination> get _destinations => _role == _Role.administrator
-      ? const [
-          _Destination('Nadzor', Icons.grid_view_rounded),
-          _Destination('Urnik', Icons.calendar_month_outlined),
-          _Destination('Zaposleni', Icons.groups_outlined),
-          _Destination('Več', Icons.more_horiz),
-        ]
-      : const [
-          _Destination('Domov', Icons.home_outlined),
-          _Destination('Moj urnik', Icons.calendar_month_outlined),
-          _Destination('Menjave', Icons.swap_horiz),
-          _Destination('Več', Icons.more_horiz),
-        ];
-
-  /// Switches dashboard role and returns to its home destination.
-  void _selectRole(_Role role) {
-    setState(() {
-      _role = role;
-      _selectedIndex = 0;
-    });
+  @override
+  void initState() {
+    super.initState();
+    _loadUsers();
   }
 
-  /// Builds the selected role-specific destination.
-  Widget _page() {
+  /// Loads database profiles and the first profile's dashboard.
+  Future<void> _loadUsers() async {
+    setState(() {
+      _isLoading = true;
+      _error = null;
+      _isEmpty = false;
+    });
+    try {
+      final users = await _repository.loadUsers();
+      if (!mounted) return;
+      if (users.isEmpty) {
+        setState(() {
+          _users = users;
+          _currentUser = null;
+          _data = null;
+          _isLoading = false;
+          _isEmpty = true;
+        });
+        return;
+      }
+      setState(() {
+        _users = users;
+        _currentUser = users.first;
+      });
+      await _loadDashboard(users.first);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error;
+        _isLoading = false;
+      });
+    }
+  }
+
+  /// Fetches this account's company, shifts, team and requests.
+  Future<void> _loadDashboard(AppUser user) async {
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+    try {
+      final data = await _repository.loadDashboard(user);
+      if (!mounted) return;
+      setState(() {
+        _currentUser = user;
+        _data = data;
+        _isLoading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error;
+        _isLoading = false;
+      });
+    }
+  }
+
+  /// Switches profile and resets navigation to its home page.
+  Future<void> _selectUser(AppUser user) async {
+    setState(() {
+      _currentUser = user;
+      _selectedIndex = 0;
+    });
+    await _loadDashboard(user);
+  }
+
+  /// Persists shift start or end before refreshing the visible values.
+  Future<void> _toggleShift(ShiftRecord shift) async {
+    try {
+      await _repository.setShiftStarted(shift.id, !shift.isStarted);
+      final user = _currentUser;
+      if (user != null) await _loadDashboard(user);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _error = error);
+    }
+  }
+
+  /// Returns the role-specific menu destinations.
+  List<_Destination> _destinations(UserRole role) {
+    if (role == UserRole.administrator) {
+      return const [
+        _Destination('Nadzor', Icons.grid_view_rounded),
+        _Destination('Urnik', Icons.calendar_month_outlined),
+        _Destination('Zaposleni', Icons.groups_outlined),
+        _Destination('Več', Icons.more_horiz),
+      ];
+    }
+    return const [
+      _Destination('Domov', Icons.home_outlined),
+      _Destination('Moj urnik', Icons.calendar_month_outlined),
+      _Destination('Menjave', Icons.swap_horiz),
+      _Destination('Več', Icons.more_horiz),
+    ];
+  }
+
+  /// Builds the page selected from the role-specific bottom menu.
+  Widget _page(DashboardData data) {
+    final user = data.currentUser;
+    final destinations = _destinations(user.role);
     if (_selectedIndex == 0) {
-      return _role == _Role.administrator
-          ? const _AdminDashboard()
-          : const _WorkerDashboard();
+      return user.role == UserRole.administrator
+          ? _AdminHome(data: data, onOpenSchedule: () => _selectTab(1))
+          : _WorkerHome(data: data, onToggleShift: _toggleShift);
     }
-    if (_destinations[_selectedIndex].label == 'Več') {
-      return _MorePage(role: _role, onRoleSelected: _selectRole);
+    final destination = destinations[_selectedIndex].label;
+    if (destination == 'Več') {
+      return _MorePage(
+        users: _users,
+        currentUser: user,
+        companyName: data.companyName,
+        onUserSelected: _selectUser,
+      );
     }
-    return _SectionPage(title: _destinations[_selectedIndex].label);
+    if (destination == 'Urnik' || destination == 'Moj urnik') {
+      return _SchedulePage(data: data, onToggleShift: _toggleShift);
+    }
+    if (destination == 'Zaposleni') return _EmployeesPage(data: data);
+    return _RequestsPage(data: data);
+  }
+
+  /// Changes the selected bottom-menu destination.
+  void _selectTab(int index) {
+    setState(() => _selectedIndex = index);
   }
 
   @override
   Widget build(BuildContext context) {
+    final data = _data;
+    final user = _currentUser;
     return Scaffold(
-      body: SafeArea(child: _page()),
-      bottomNavigationBar: _BottomMenu(
-        destinations: _destinations,
-        selectedIndex: _selectedIndex,
-        onSelected: (index) => setState(() => _selectedIndex = index),
+      body: SafeArea(
+        child: _isLoading
+            ? const Center(child: CircularProgressIndicator())
+            : _error != null
+            ? _ErrorState(error: _error!, onRetry: _loadUsers)
+            : _isEmpty || data == null || user == null
+            ? const Center(child: Text('V lokalni bazi še ni profilov.'))
+            : _page(data),
       ),
+      bottomNavigationBar: data == null || _isLoading
+          ? null
+          : _BottomMenu(
+              destinations: _destinations(user!.role),
+              selectedIndex: _selectedIndex,
+              onSelected: _selectTab,
+            ),
     );
   }
 }
 
-/// Stores the label and icon of a bottom-menu destination.
+/// Holds one translated navigation label and its icon.
 class _Destination {
   const _Destination(this.label, this.icon);
 
@@ -72,113 +190,378 @@ class _Destination {
   final IconData icon;
 }
 
-/// Shows the static admin dashboard prototype.
-class _AdminDashboard extends StatelessWidget {
-  const _AdminDashboard();
+/// Displays admin statistics and pending requests from the database.
+class _AdminHome extends StatelessWidget {
+  const _AdminHome({required this.data, required this.onOpenSchedule});
+
+  final DashboardData data;
+  final VoidCallback onOpenSchedule;
 
   @override
   Widget build(BuildContext context) {
+    final today = DateTime.now();
+    final todayShifts = data.shiftsOn(today);
+    final freeShifts = todayShifts
+        .where((shift) => shift.employeeId == null)
+        .length;
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
-        const _Header(role: 'Kavarna1 · Vloga1'),
+        _Header(company: data.companyName, user: data.currentUser),
         const SizedBox(height: 28),
         const Text('Nadzorna plošča', style: _titleStyle),
         const SizedBox(height: 4),
-        const Text('Danes', style: _mutedStyle),
+        Text(_formatDate(today), style: _mutedStyle),
         const SizedBox(height: 22),
-        const Row(
+        Row(
           children: [
             Expanded(
-              child: _Metric(value: '3', label: 'Zaposleni'),
+              child: _Metric(
+                value: '${data.employees.length}',
+                label: 'Zaposleni',
+              ),
             ),
-            SizedBox(width: 12),
+            const SizedBox(width: 12),
             Expanded(
-              child: _Metric(value: '1', label: 'Prosta izmena'),
+              child: _Metric(value: '$freeShifts', label: 'Proste izmene'),
             ),
           ],
         ),
         const SizedBox(height: 20),
-        const _Card(
+        _Card(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Ta teden', style: _sectionStyle),
-              SizedBox(height: 8),
-              Text('16.–22. november', style: _mutedStyle),
-              SizedBox(height: 10),
-              Text('P 16    T 17    S 18    Č 19    P 20    S 21    N 22'),
+              const Text('Ta teden', style: _sectionStyle),
+              const SizedBox(height: 8),
+              Text(_weekDescription(today), style: _mutedStyle),
+              const SizedBox(height: 10),
+              Text('Današnjih izmen: ${todayShifts.length}'),
+              Text('Prostih mest: $freeShifts'),
+              const SizedBox(height: 8),
+              TextButton.icon(
+                onPressed: onOpenSchedule,
+                icon: const Icon(Icons.arrow_forward, size: 16),
+                label: const Text('Odpri urnik'),
+              ),
             ],
           ),
         ),
         const SizedBox(height: 24),
         const Text('Čaka na tvojo odločitev', style: _sectionStyle),
         const SizedBox(height: 10),
-        const _Card(child: Text('Menjava1 · Delavec1')),
-        const SizedBox(height: 10),
-        const _Card(child: Text('Odsotnost1 · Delavec1')),
-        const SizedBox(height: 18),
-        const _ActionButton(label: 'Ustvari izmeno'),
+        if (data.requests.isEmpty)
+          const _Card(child: Text('Trenutno ni čakajočih zahtev.'))
+        else
+          ...data.requests.map(
+            (request) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _RequestCard(request: request),
+            ),
+          ),
       ],
     );
   }
 }
 
-/// Shows the static worker dashboard prototype.
-class _WorkerDashboard extends StatelessWidget {
-  const _WorkerDashboard();
+/// Displays today's scheduled shifts and database-calculated monthly hours.
+class _WorkerHome extends StatelessWidget {
+  const _WorkerHome({required this.data, required this.onToggleShift});
+
+  final DashboardData data;
+  final ValueChanged<ShiftRecord> onToggleShift;
 
   @override
   Widget build(BuildContext context) {
+    final today = DateTime.now();
+    final shifts = data
+        .shiftsOn(today)
+        .where((shift) => shift.employeeId == data.currentUser.id)
+        .toList();
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
-        const _Header(role: 'Kavarna1 · Vloga2'),
+        _Header(company: data.companyName, user: data.currentUser),
         const SizedBox(height: 28),
-        const Text('Zdravo, Delavec1.', style: _titleStyle),
+        Text('Zdravo, ${data.currentUser.name}.', style: _titleStyle),
         const SizedBox(height: 20),
-        const _Card(
-          color: Color(0xFFE8EDDF),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('DANAŠNJA IZMENA', style: _mutedStyle),
-              SizedBox(height: 10),
-              Text('10:00–17:00', style: _shiftStyle),
-              SizedBox(height: 8),
-              Text('Vloga1'),
-              SizedBox(height: 12),
-              _ActionButton(label: 'Prijavi začetek dela'),
-            ],
+        if (shifts.isEmpty)
+          const _Card(child: Text('Za danes ni shranjene izmene.'))
+        else
+          ...shifts.map(
+            (shift) => Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _ShiftCard(
+                shift: shift,
+                onToggleShift: () => onToggleShift(shift),
+              ),
+            ),
           ),
-        ),
-        const SizedBox(height: 18),
-        const _Card(
+        _Card(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Ta mesec', style: _mutedStyle),
-              SizedBox(height: 8),
-              Text('80 h', style: _sectionStyle),
+              const Text('Ta mesec', style: _mutedStyle),
+              const SizedBox(height: 8),
+              Text(
+                '${data.monthlyHours(DateTime.now()).toStringAsFixed(0)} h',
+                style: _sectionStyle,
+              ),
             ],
           ),
         ),
         const SizedBox(height: 24),
         const Text('Moje zahteve', style: _sectionStyle),
         const SizedBox(height: 10),
-        const _Card(child: Text('Menjava1 · Čaka na odobritev')),
-        const SizedBox(height: 10),
-        const _Card(child: Text('Prost dan1 · Čaka na odobritev')),
+        if (data.requests.isEmpty)
+          const _Card(child: Text('Trenutno ni zahtev.'))
+        else
+          ...data.requests.map(
+            (request) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _RequestCard(request: request),
+            ),
+          ),
       ],
     );
   }
 }
 
-/// Displays the app brand and the role selected in this prototype.
-class _Header extends StatelessWidget {
-  const _Header({required this.role});
+/// Displays one database shift and persists its clock-in/out action.
+class _ShiftCard extends StatelessWidget {
+  const _ShiftCard({required this.shift, required this.onToggleShift});
 
-  final String role;
+  final ShiftRecord shift;
+  final VoidCallback onToggleShift;
+
+  @override
+  Widget build(BuildContext context) {
+    return _Card(
+      color: const Color(0xFFE8EDDF),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(_formatDate(shift.startsAt).toUpperCase(), style: _mutedStyle),
+          const SizedBox(height: 10),
+          Text(
+            '${_formatTime(shift.startsAt)}–${_formatTime(shift.endsAt)}',
+            style: _shiftStyle,
+          ),
+          const SizedBox(height: 8),
+          Text(shift.title),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: onToggleShift,
+              child: Text(
+                shift.isStarted ? 'Zaključi delo' : 'Prijavi začetek dela',
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Lists database schedules without the interactive calendar added next.
+class _SchedulePage extends StatelessWidget {
+  const _SchedulePage({required this.data, required this.onToggleShift});
+
+  final DashboardData data;
+  final ValueChanged<ShiftRecord> onToggleShift;
+
+  @override
+  Widget build(BuildContext context) {
+    final shifts = data.shifts
+        .where(
+          (shift) =>
+              data.currentUser.role == UserRole.administrator ||
+              shift.employeeId == data.currentUser.id,
+        )
+        .toList();
+    return ListView(
+      padding: const EdgeInsets.all(24),
+      children: [
+        _Header(company: data.companyName, user: data.currentUser),
+        const SizedBox(height: 28),
+        Text(
+          data.currentUser.role == UserRole.administrator
+              ? 'Urnik'
+              : 'Moj urnik',
+          style: _titleStyle,
+        ),
+        const SizedBox(height: 12),
+        if (shifts.isEmpty)
+          const _Card(child: Text('V bazi še ni shranjenih izmen.'))
+        else
+          ...shifts.map(
+            (shift) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _Card(
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${_formatDate(shift.startsAt)} · '
+                            '${_formatTime(shift.startsAt)}–'
+                            '${_formatTime(shift.endsAt)}',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            [
+                              shift.title,
+                              shift.employeeName ?? 'Prosto mesto',
+                            ].join(' · '),
+                            style: _mutedStyle,
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (shift.employeeId == data.currentUser.id)
+                      IconButton(
+                        onPressed: () => onToggleShift(shift),
+                        icon: Icon(
+                          shift.isStarted
+                              ? Icons.stop_circle_outlined
+                              : Icons.play_circle_outline,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Lists employee profiles loaded from SQLite.
+class _EmployeesPage extends StatelessWidget {
+  const _EmployeesPage({required this.data});
+
+  final DashboardData data;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(24),
+      children: [
+        _Header(company: data.companyName, user: data.currentUser),
+        const SizedBox(height: 28),
+        const Text('Zaposleni', style: _titleStyle),
+        const SizedBox(height: 12),
+        ...data.employees.map(
+          (employee) => Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _Card(
+              child: Row(
+                children: [
+                  const Icon(Icons.person_outline),
+                  const SizedBox(width: 12),
+                  Expanded(child: Text(employee.name)),
+                  Text(employee.roleLabel, style: _mutedStyle),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Lists requests from SQLite that belong to or need action for this profile.
+class _RequestsPage extends StatelessWidget {
+  const _RequestsPage({required this.data});
+
+  final DashboardData data;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(24),
+      children: [
+        _Header(company: data.companyName, user: data.currentUser),
+        const SizedBox(height: 28),
+        const Text('Menjave', style: _titleStyle),
+        const SizedBox(height: 12),
+        if (data.requests.isEmpty)
+          const _Card(child: Text('Trenutno ni zahtev.'))
+        else
+          ...data.requests.map(
+            (request) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _RequestCard(request: request),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Lets the user switch between profile records from SQLite.
+class _MorePage extends StatelessWidget {
+  const _MorePage({
+    required this.users,
+    required this.currentUser,
+    required this.companyName,
+    required this.onUserSelected,
+  });
+
+  final List<AppUser> users;
+  final AppUser currentUser;
+  final String companyName;
+  final ValueChanged<AppUser> onUserSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(24),
+      children: [
+        _Header(company: companyName, user: currentUser),
+        const SizedBox(height: 28),
+        const Text('Več', style: _titleStyle),
+        const SizedBox(height: 12),
+        _Card(
+          child: Material(
+            color: Colors.transparent,
+            child: RadioGroup<AppUser>(
+              groupValue: currentUser,
+              onChanged: (user) {
+                if (user != null) onUserSelected(user);
+              },
+              child: Column(
+                children: users
+                    .map(
+                      (user) => RadioListTile<AppUser>(
+                        value: user,
+                        title: Text(user.name),
+                        subtitle: Text(user.roleLabel),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Shows the cafe and profile labels stored in the database.
+class _Header extends StatelessWidget {
+  const _Header({required this.company, required this.user});
+
+  final String company;
+  final AppUser user;
 
   @override
   Widget build(BuildContext context) {
@@ -189,7 +572,7 @@ class _Header extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text('Shifty', style: _brandStyle),
-              Text(role, style: _mutedStyle),
+              Text('$company · ${user.roleLabel}', style: _mutedStyle),
             ],
           ),
         ),
@@ -199,80 +582,86 @@ class _Header extends StatelessWidget {
   }
 }
 
-/// Provides role selection from the More destination.
-class _MorePage extends StatelessWidget {
-  const _MorePage({required this.role, required this.onRoleSelected});
+/// Displays one data-backed count tile on the admin dashboard.
+class _Metric extends StatelessWidget {
+  const _Metric({required this.value, required this.label});
 
-  final _Role role;
-  final ValueChanged<_Role> onRoleSelected;
+  final String value;
+  final String label;
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        _Header(
-          role: role == _Role.administrator
-              ? 'Kavarna1 · Vloga1'
-              : 'Kavarna1 · Vloga2',
-        ),
-        const SizedBox(height: 28),
-        const Text('Več', style: _titleStyle),
-        const SizedBox(height: 12),
-        _Card(
-          child: Material(
-            color: Colors.transparent,
-            child: Column(
-              children: [
-                RadioGroup<_Role>(
-                  groupValue: role,
-                  onChanged: (value) {
-                    if (value != null) onRoleSelected(value);
-                  },
-                  child: const Column(
-                    children: [
-                      RadioListTile<_Role>(
-                        value: _Role.administrator,
-                        title: Text('Administrator1'),
-                      ),
-                      RadioListTile<_Role>(
-                        value: _Role.worker,
-                        title: Text('Delavec1'),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+    return _Card(
+      color: const Color(0xFFE8EDDF),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(value, style: _shiftStyle),
+          const SizedBox(height: 8),
+          Text(label, style: _mutedStyle),
+        ],
+      ),
+    );
+  }
+}
+
+/// Displays one request record from the database.
+class _RequestCard extends StatelessWidget {
+  const _RequestCard({required this.request});
+
+  final DashboardRequest request;
+
+  @override
+  Widget build(BuildContext context) {
+    return _Card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${request.title} · ${_formatDate(request.date)}',
+            style: const TextStyle(fontWeight: FontWeight.w600),
           ),
-        ),
-      ],
+          const SizedBox(height: 8),
+          Text(request.description, style: _mutedStyle),
+          const SizedBox(height: 6),
+          Text(request.status, style: _mutedStyle),
+        ],
+      ),
     );
   }
 }
 
-/// Shows a simple destination title until that section is implemented.
-class _SectionPage extends StatelessWidget {
-  const _SectionPage({required this.title});
+/// Shows a database error and allows the user to retry loading profiles.
+class _ErrorState extends StatelessWidget {
+  const _ErrorState({required this.error, required this.onRetry});
 
-  final String title;
+  final Object error;
+  final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        const _Header(role: 'Kavarna1 · Vloga1'),
-        const SizedBox(height: 28),
-        Text(title, style: _titleStyle),
-        const SizedBox(height: 12),
-        const _Card(child: Text('Ta razdelek sledi v naslednjem koraku.')),
-      ],
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Podatkov ni bilo mogoče naložiti.'),
+            const SizedBox(height: 8),
+            Text('$error', textAlign: TextAlign.center, style: _mutedStyle),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: onRetry,
+              child: const Text('Poskusi znova'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
 
-/// Renders the role-specific bottom navigation menu.
+/// Draws the role-specific bottom menu.
 class _BottomMenu extends StatelessWidget {
   const _BottomMenu({
     required this.destinations,
@@ -326,7 +715,7 @@ class _BottomMenu extends StatelessWidget {
   }
 }
 
-/// Draws a reusable rounded dashboard surface.
+/// Draws a shared dashboard card.
 class _Card extends StatelessWidget {
   const _Card({required this.child, this.color = Colors.white});
 
@@ -347,54 +736,56 @@ class _Card extends StatelessWidget {
   }
 }
 
-/// Shows a compact count on the admin dashboard.
-class _Metric extends StatelessWidget {
-  const _Metric({required this.value, required this.label});
+/// Formats dates in Slovenian for the static sections.
+String _formatDate(DateTime date) =>
+    '${date.day}. ${_monthName(date.month)} ${date.year}';
 
-  final String value;
-  final String label;
+/// Formats times stored with database shift records.
+String _formatTime(DateTime date) =>
+    '${date.hour.toString().padLeft(2, '0')}:'
+    '${date.minute.toString().padLeft(2, '0')}';
 
-  @override
-  Widget build(BuildContext context) {
-    return _Card(
-      color: const Color(0xFFE8EDDF),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(value, style: _shiftStyle),
-          const SizedBox(height: 8),
-          Text(label, style: _mutedStyle),
-        ],
-      ),
-    );
-  }
+/// Describes the week containing the selected current day.
+String _weekDescription(DateTime date) {
+  final monday = date.subtract(Duration(days: date.weekday - DateTime.monday));
+  final sunday = monday.add(const Duration(days: 6));
+  return '${monday.day}.–${sunday.day}. ${_monthName(sunday.month)}';
 }
 
-/// Provides a visible prototype action button.
-class _ActionButton extends StatelessWidget {
-  const _ActionButton({required this.label});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      child: FilledButton(onPressed: () {}, child: Text(label)),
-    );
-  }
-}
+/// Returns a Slovenian month label.
+String _monthName(int month) => const [
+  'januar',
+  'februar',
+  'marec',
+  'april',
+  'maj',
+  'junij',
+  'julij',
+  'avgust',
+  'september',
+  'oktober',
+  'november',
+  'december',
+][month - 1];
 
 const _brandStyle = TextStyle(
   color: Color(0xFF45634D),
   fontSize: 28,
   fontWeight: FontWeight.w700,
 );
-const _titleStyle = TextStyle(fontSize: 26, fontWeight: FontWeight.w700);
-const _sectionStyle = TextStyle(fontSize: 17, fontWeight: FontWeight.w600);
+const _titleStyle = TextStyle(
+  color: Color(0xFF303B34),
+  fontSize: 26,
+  fontWeight: FontWeight.w700,
+);
+const _sectionStyle = TextStyle(
+  color: Color(0xFF303B34),
+  fontSize: 17,
+  fontWeight: FontWeight.w600,
+);
 const _shiftStyle = TextStyle(
   color: Color(0xFF45634D),
-  fontSize: 28,
+  fontSize: 26,
   fontWeight: FontWeight.w600,
 );
 const _mutedStyle = TextStyle(color: Color(0xFF6D776F), fontSize: 13);
