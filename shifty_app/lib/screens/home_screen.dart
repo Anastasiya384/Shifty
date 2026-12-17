@@ -756,13 +756,35 @@ class _MorePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isAdministrator = currentUser.role == UserRole.administrator;
+    final menuItems = isAdministrator
+        ? [
+            const _MoreOption(
+              'Tedenska šablona',
+              'Delovni časi, izmene in zasedenost',
+            ),
+            const _MoreOption('Menjave izmen', 'Potrjevanje in nadomestila'),
+            const _MoreOption('Odsotnosti', 'Prosti dnevi in bolniške'),
+            const _MoreOption('Ure', 'Evidence, popravki in PDF poročila'),
+            _MoreOption('Podatki podjetja', companyName),
+          ]
+        : const [
+            _MoreOption('Razpoložljivost', 'Označi dneve in časovne intervale'),
+            _MoreOption('Odsotnosti', 'Prost dan ali bolniška odsotnost'),
+            _MoreOption('Moje ure', 'Začetek in konec dela ter seštevki'),
+            _MoreOption('Obvestila', 'Objave urnika in statusi zahtev'),
+            _MoreOption('Profil', 'Osebni podatki in nastavitve'),
+          ];
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
-        _BrandHeader(companyName: companyName, user: currentUser),
-        const SizedBox(height: 28),
-        Text('Več', style: _titleStyle),
-        const SizedBox(height: 20),
+        _BrandHeader(
+          companyName: companyName,
+          user: currentUser,
+          showNotifications: !isAdministrator,
+          onNotificationsPressed: () => _openTodo(context, 'Obvestila'),
+        ),
+        const SizedBox(height: 16),
         _OutlinedCard(
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: Column(
@@ -795,17 +817,137 @@ class _MorePage extends StatelessWidget {
             ],
           ),
         ),
+        const SizedBox(height: 24),
+        if (isAdministrator) ...[
+          Text('Upravljanje', style: _titleStyle),
+          const SizedBox(height: 4),
+        ],
+        Text(
+          isAdministrator
+              ? 'Vse za usklajeno in zadovoljno ekipo.'
+              : 'Tvoj delovni dan, na enem mestu.',
+          style: _mutedStyle,
+        ),
+        const SizedBox(height: 20),
+        ...menuItems.map(
+          (item) => Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: _MoreMenuItem(
+              option: item,
+              onPressed: () => _openTodo(context, item.title),
+            ),
+          ),
+        ),
+        const SizedBox(height: 28),
+        Text(
+          '${currentUser.name} · ${currentUser.roleLabel}',
+          style: _mutedStyle,
+        ),
+        const SizedBox(height: 24),
+        _SecondaryButton(
+          label: 'Odjava',
+          onPressed: () => _openTodo(context, 'Odjava'),
+        ),
       ],
     );
   }
 }
 
+/// Holds one visible action and its short mockup description.
+class _MoreOption {
+  const _MoreOption(this.title, this.description);
+
+  final String title;
+  final String description;
+}
+
+/// Shows a More-menu action and opens its placeholder destination.
+class _MoreMenuItem extends StatelessWidget {
+  const _MoreMenuItem({required this.option, required this.onPressed});
+
+  final _MoreOption option;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: Color(0xFFE0E2D8)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onPressed,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 15),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      option.title,
+                      style: const TextStyle(
+                        color: Color(0xFF303B34),
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(option.description, style: _smallMutedStyle),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right, color: Color(0xFF758077)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Presents the requested placeholder page for an unfinished destination.
+class _TodoPage extends StatelessWidget {
+  const _TodoPage({required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(title)),
+      body: const Center(
+        child: Text(
+          'TO-DO',
+          style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600),
+        ),
+      ),
+    );
+  }
+}
+
+/// Opens the placeholder destination while preserving a back route.
+void _openTodo(BuildContext context, String title) {
+  Navigator.of(context)
+      .push(MaterialPageRoute<void>(builder: (_) => _TodoPage(title: title)));
+}
+
 /// Shows the company name, account name and role from the database.
 class _BrandHeader extends StatelessWidget {
-  const _BrandHeader({required this.companyName, required this.user});
+  const _BrandHeader({
+    required this.companyName,
+    required this.user,
+    this.showNotifications = true,
+    this.onNotificationsPressed,
+  });
 
   final String companyName;
   final AppUser user;
+  final bool showNotifications;
+  final VoidCallback? onNotificationsPressed;
 
   @override
   Widget build(BuildContext context) {
@@ -828,15 +970,23 @@ class _BrandHeader extends StatelessWidget {
             ],
           ),
         ),
-        Container(
-          width: 48,
-          height: 48,
-          decoration: const BoxDecoration(
-            color: Color(0xFFE8EDDF),
-            shape: BoxShape.circle,
+        if (showNotifications)
+          Container(
+            width: 48,
+            height: 48,
+            decoration: const BoxDecoration(
+              color: Color(0xFFE8EDDF),
+              shape: BoxShape.circle,
+            ),
+            child: IconButton(
+              tooltip: 'Obvestila',
+              onPressed: onNotificationsPressed,
+              icon: const Icon(
+                Icons.notifications_none,
+                color: Color(0xFF45634D),
+              ),
+            ),
           ),
-          child: const Icon(Icons.notifications_none, color: Color(0xFF45634D)),
-        ),
       ],
     );
   }
@@ -1180,6 +1330,31 @@ class _PrimaryButton extends StatelessWidget {
                   ),
                 ],
               ),
+      ),
+    );
+  }
+}
+
+/// Draws the pale-green logout action used by the More page.
+class _SecondaryButton extends StatelessWidget {
+  const _SecondaryButton({required this.label, required this.onPressed});
+
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 48,
+      width: double.infinity,
+      child: FilledButton(
+        onPressed: onPressed,
+        style: FilledButton.styleFrom(
+          backgroundColor: const Color(0xFFE8EDDF),
+          foregroundColor: const Color(0xFF45634D),
+          shape: const StadiumBorder(),
+        ),
+        child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
       ),
     );
   }

@@ -83,6 +83,59 @@ void main() {
 
     expect(find.text('Zdravo, Delavec1.'), findsOneWidget);
     expect(find.text('Kavarna1 · Vloga2'), findsOneWidget);
+
+    await tester.tap(find.text('Več'));
+    await tester.pumpAndSettle();
+    expect(find.text('Razpoložljivost'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Obvestila'));
+    await tester.pumpAndSettle();
+    expect(find.text('TO-DO'), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.text('Obvestila'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Obvestila'), findsOneWidget);
+
+    await tester.tap(find.text('Razpoložljivost'));
+    await tester.pumpAndSettle();
+    expect(find.text('TO-DO'), findsOneWidget);
+    expect(find.text('Razpoložljivost'), findsOneWidget);
+  });
+
+  testWidgets('admin More menu actions open a TO-DO page', (tester) async {
+    await tester.pumpWidget(_localizedApp(_FakeDashboardRepository()));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Več'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Upravljanje'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Tedenska šablona'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Tedenska šablona'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('TO-DO'), findsOneWidget);
+    expect(find.text('Tedenska šablona'), findsOneWidget);
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Odjava'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Odjava'));
+    await tester.pumpAndSettle();
+    expect(find.text('TO-DO'), findsOneWidget);
   });
 }
 
