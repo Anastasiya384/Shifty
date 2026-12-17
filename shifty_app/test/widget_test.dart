@@ -10,7 +10,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 void main() {
   setUpAll(sqfliteFfiInit);
 
-  test('SQLite creates demo profiles and provides shifts', () async {
+  test('local database seeds and updates records', () async {
     final repository = _createRepository();
     addTearDown(repository.close);
 
@@ -40,17 +40,44 @@ void main() {
     );
   });
 
-  testWidgets('dashboard displays repository values and switches profiles', (
+  testWidgets(
+    'dashboard reads profile data and calendar changes selected day',
+    (tester) async {
+      final repository = _FakeDashboardRepository();
+
+      await tester.pumpWidget(_localizedApp(repository));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Kavarna1 · Vloga1'), findsOneWidget);
+      expect(find.text('Nadzorna plošča'), findsOneWidget);
+
+      await tester.tap(find.text('Urnik'));
+      await tester.pump();
+      expect(find.byType(CalendarDatePicker), findsOneWidget);
+
+      final calendar = tester.widget<CalendarDatePicker>(
+        find.byKey(const ValueKey('shift-calendar')),
+      );
+      calendar.onDateChanged(DateTime(2026, 12, 18));
+      await tester.pump();
+
+      expect(find.text('petek, 18. december 2026'), findsOneWidget);
+      await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Prosto mesto'), findsOneWidget);
+    },
+  );
+
+  testWidgets('More switches to a worker profile from the repository', (
     tester,
   ) async {
-    await tester.pumpWidget(_localizedApp(_FakeDashboardRepository()));
-    await tester.pumpAndSettle();
+    final repository = _FakeDashboardRepository();
 
-    expect(find.text('Kavarna1 · Vloga1'), findsOneWidget);
-    expect(find.text('Nadzorna plošča'), findsOneWidget);
+    await tester.pumpWidget(_localizedApp(repository));
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('Več'));
-    await tester.pumpAndSettle();
+    await tester.pump();
     await tester.tap(find.text('Delavec1'));
     await tester.pumpAndSettle();
 
@@ -109,6 +136,15 @@ class _FakeDashboardRepository implements DashboardRepository {
       title: 'Vloga1',
       startsAt: DateTime(2026, 12, 17, 10),
       endsAt: DateTime(2026, 12, 17, 17),
+      isStarted: false,
+    ),
+    ShiftRecord(
+      id: 2,
+      employeeId: null,
+      employeeName: null,
+      title: 'Vloga1',
+      startsAt: DateTime(2026, 12, 18, 14),
+      endsAt: DateTime(2026, 12, 18, 20),
       isStarted: false,
     ),
   ];

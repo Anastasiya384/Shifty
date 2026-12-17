@@ -4,10 +4,11 @@ import '../models/dashboard_data.dart';
 import '../services/dashboard_repository.dart';
 import '../services/local_dashboard_repository.dart';
 
-/// Loads dashboard values from the local repository and routes app sections.
+/// Loads dashboard data from the repository and routes between app sections.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, this.repository});
 
+  /// Allows tests or a future cloud repository to provide another data source.
   final DashboardRepository? repository;
 
   @override
@@ -17,9 +18,11 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   late final DashboardRepository _repository =
       widget.repository ?? LocalDashboardRepository();
+
   List<AppUser> _users = [];
   AppUser? _currentUser;
   DashboardData? _data;
+  DateTime _selectedDate = DateTime.now();
   Object? _error;
   bool _isLoading = true;
   bool _isEmpty = false;
@@ -31,12 +34,12 @@ class _HomeScreenState extends State<HomeScreen> {
     _loadUsers();
   }
 
-  /// Loads database profiles and the first profile's dashboard.
+  /// Loads available local profiles and then opens the first dashboard.
   Future<void> _loadUsers() async {
     setState(() {
       _isLoading = true;
-      _error = null;
       _isEmpty = false;
+      _error = null;
     });
     try {
       final users = await _repository.loadUsers();
@@ -51,6 +54,7 @@ class _HomeScreenState extends State<HomeScreen> {
         });
         return;
       }
+
       setState(() {
         _users = users;
         _currentUser = users.first;
@@ -65,7 +69,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  /// Fetches this account's company, shifts, team and requests.
+  /// Loads the selected profile's company, shifts and requests.
   Future<void> _loadDashboard(AppUser user) async {
     setState(() {
       _isLoading = true;
@@ -88,7 +92,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  /// Switches profile and resets navigation to its home page.
+  /// Changes the active account and returns navigation to its home tab.
   Future<void> _selectUser(AppUser user) async {
     setState(() {
       _currentUser = user;
@@ -97,7 +101,7 @@ class _HomeScreenState extends State<HomeScreen> {
     await _loadDashboard(user);
   }
 
-  /// Persists shift start or end before refreshing the visible values.
+  /// Persists clock-in state before refreshing the database-backed view.
   Future<void> _toggleShift(ShiftRecord shift) async {
     try {
       await _repository.setShiftStarted(shift.id, !shift.isStarted);
@@ -109,34 +113,45 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  /// Returns the role-specific menu destinations.
-  List<_Destination> _destinations(UserRole role) {
+  /// Returns the navigation destinations for the account stored in the database.
+  List<_NavigationItem> _navigationItems(UserRole role) {
     if (role == UserRole.administrator) {
       return const [
-        _Destination('Nadzor', Icons.grid_view_rounded),
-        _Destination('Urnik', Icons.calendar_month_outlined),
-        _Destination('Zaposleni', Icons.groups_outlined),
-        _Destination('Več', Icons.more_horiz),
+        _NavigationItem('Nadzor', Icons.grid_view_rounded),
+        _NavigationItem('Urnik', Icons.calendar_month_outlined),
+        _NavigationItem('Zaposleni', Icons.groups_outlined),
+        _NavigationItem('Več', Icons.more_horiz),
       ];
     }
     return const [
-      _Destination('Domov', Icons.home_outlined),
-      _Destination('Moj urnik', Icons.calendar_month_outlined),
-      _Destination('Menjave', Icons.swap_horiz),
-      _Destination('Več', Icons.more_horiz),
+      _NavigationItem('Domov', Icons.home_outlined),
+      _NavigationItem('Moj urnik', Icons.calendar_month_outlined),
+      _NavigationItem('Menjave', Icons.swap_horiz),
+      _NavigationItem('Več', Icons.more_horiz),
     ];
   }
 
-  /// Builds the page selected from the role-specific bottom menu.
-  Widget _page(DashboardData data) {
+  /// Builds the active tab from the current database snapshot.
+  Widget _buildSelectedPage(DashboardData data) {
     final user = data.currentUser;
-    final destinations = _destinations(user.role);
+    final items = _navigationItems(user.role);
     if (_selectedIndex == 0) {
       return user.role == UserRole.administrator
-          ? _AdminHome(data: data, onOpenSchedule: () => _selectTab(1))
-          : _WorkerHome(data: data, onToggleShift: _toggleShift);
+          ? _AdminHome(
+              data: data,
+              selectedDate: _selectedDate,
+              onDateSelected: _selectDate,
+              onOpenCalendar: () => _selectTab(1),
+            )
+          : _WorkerHome(
+              data: data,
+              selectedDate: _selectedDate,
+              onDateSelected: _selectDate,
+              onToggleShift: _toggleShift,
+            );
     }
-    final destination = destinations[_selectedIndex].label;
+
+    final destination = items[_selectedIndex].label;
     if (destination == 'Več') {
       return _MorePage(
         users: _users,
@@ -146,13 +161,25 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
     if (destination == 'Urnik' || destination == 'Moj urnik') {
-      return _SchedulePage(data: data, onToggleShift: _toggleShift);
+      return _CalendarPage(
+        data: data,
+        selectedDate: _selectedDate,
+        onDateSelected: _selectDate,
+        onToggleShift: _toggleShift,
+      );
     }
-    if (destination == 'Zaposleni') return _EmployeesPage(data: data);
+    if (destination == 'Zaposleni') {
+      return _EmployeesPage(data: data);
+    }
     return _RequestsPage(data: data);
   }
 
-  /// Changes the selected bottom-menu destination.
+  /// Stores a calendar selection so all dashboard schedule views stay in sync.
+  void _selectDate(DateTime date) {
+    setState(() => _selectedDate = date);
+  }
+
+  /// Changes the visible bottom-navigation destination.
   void _selectTab(int index) {
     setState(() => _selectedIndex = index);
   }
@@ -168,13 +195,13 @@ class _HomeScreenState extends State<HomeScreen> {
             : _error != null
             ? _ErrorState(error: _error!, onRetry: _loadUsers)
             : _isEmpty || data == null || user == null
-            ? const Center(child: Text('V lokalni bazi še ni profilov.'))
-            : _page(data),
+            ? const _EmptyState()
+            : _buildSelectedPage(data),
       ),
       bottomNavigationBar: data == null || _isLoading
           ? null
-          : _BottomMenu(
-              destinations: _destinations(user!.role),
+          : _BottomNavigation(
+              items: _navigationItems(user!.role),
               selectedIndex: _selectedIndex,
               onSelected: _selectTab,
             ),
@@ -183,181 +210,203 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 /// Holds one translated navigation label and its icon.
-class _Destination {
-  const _Destination(this.label, this.icon);
+class _NavigationItem {
+  const _NavigationItem(this.label, this.icon);
 
   final String label;
   final IconData icon;
 }
 
-/// Displays admin statistics and pending requests from the database.
+/// Recreates the admin overview using the selected local database records.
 class _AdminHome extends StatelessWidget {
-  const _AdminHome({required this.data, required this.onOpenSchedule});
+  const _AdminHome({
+    required this.data,
+    required this.selectedDate,
+    required this.onDateSelected,
+    required this.onOpenCalendar,
+  });
 
   final DashboardData data;
-  final VoidCallback onOpenSchedule;
+  final DateTime selectedDate;
+  final ValueChanged<DateTime> onDateSelected;
+  final VoidCallback onOpenCalendar;
 
   @override
   Widget build(BuildContext context) {
-    final today = DateTime.now();
-    final todayShifts = data.shiftsOn(today);
-    final freeShifts = todayShifts
+    final selectedShifts = data.shiftsOn(selectedDate);
+    final unassignedCount = selectedShifts
         .where((shift) => shift.employeeId == null)
         .length;
     return ListView(
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
       children: [
-        _Header(company: data.companyName, user: data.currentUser),
+        _BrandHeader(companyName: data.companyName, user: data.currentUser),
         const SizedBox(height: 28),
-        const Text('Nadzorna plošča', style: _titleStyle),
+        Text('Nadzorna plošča', style: _titleStyle),
         const SizedBox(height: 4),
-        Text(_formatDate(today), style: _mutedStyle),
-        const SizedBox(height: 22),
+        Text(_formatLongDate(selectedDate), style: _mutedStyle),
+        const SizedBox(height: 26),
         Row(
           children: [
             Expanded(
-              child: _Metric(
+              child: _MetricCard(
                 value: '${data.employees.length}',
                 label: 'Zaposleni',
+                background: const Color(0xFFE8EDDF),
+                foreground: const Color(0xFF45634D),
               ),
             ),
             const SizedBox(width: 12),
             Expanded(
-              child: _Metric(value: '$freeShifts', label: 'Proste izmene'),
+              child: _MetricCard(
+                value: '$unassignedCount',
+                label: 'Proste izmene',
+                background: const Color(0xFFF7E9DC),
+                foreground: const Color(0xFF94613D),
+              ),
             ),
           ],
         ),
         const SizedBox(height: 20),
-        _Card(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Ta teden', style: _sectionStyle),
-              const SizedBox(height: 8),
-              Text(_weekDescription(today), style: _mutedStyle),
-              const SizedBox(height: 10),
-              Text('Današnjih izmen: ${todayShifts.length}'),
-              Text('Prostih mest: $freeShifts'),
-              const SizedBox(height: 8),
-              TextButton.icon(
-                onPressed: onOpenSchedule,
-                icon: const Icon(Icons.arrow_forward, size: 16),
-                label: const Text('Odpri urnik'),
-              ),
-            ],
-          ),
+        _WeekCard(
+          data: data,
+          selectedDate: selectedDate,
+          onDateSelected: onDateSelected,
+          onOpenCalendar: onOpenCalendar,
         ),
-        const SizedBox(height: 24),
-        const Text('Čaka na tvojo odločitev', style: _sectionStyle),
-        const SizedBox(height: 10),
+        const SizedBox(height: 26),
+        Text('Čaka na tvojo odločitev', style: _sectionTitleStyle),
+        const SizedBox(height: 12),
         if (data.requests.isEmpty)
-          const _Card(child: Text('Trenutno ni čakajočih zahtev.'))
+          const _EmptyCard(message: 'Trenutno ni čakajočih zahtev.')
         else
           ...data.requests.map(
             (request) => Padding(
               padding: const EdgeInsets.only(bottom: 10),
-              child: _RequestCard(request: request),
+              child: _PendingItem(request: request),
             ),
           ),
+        const SizedBox(height: 10),
+        _PrimaryButton(
+          label: 'Odpri urnik',
+          icon: Icons.calendar_month_outlined,
+          onPressed: onOpenCalendar,
+        ),
       ],
     );
   }
 }
 
-/// Displays today's scheduled shifts and database-calculated monthly hours.
-class _WorkerHome extends StatelessWidget {
-  const _WorkerHome({required this.data, required this.onToggleShift});
+/// Shows the selected week's dates and lets the user open its full calendar.
+class _WeekCard extends StatelessWidget {
+  const _WeekCard({
+    required this.data,
+    required this.selectedDate,
+    required this.onDateSelected,
+    required this.onOpenCalendar,
+  });
 
   final DashboardData data;
-  final ValueChanged<ShiftRecord> onToggleShift;
+  final DateTime selectedDate;
+  final ValueChanged<DateTime> onDateSelected;
+  final VoidCallback onOpenCalendar;
 
   @override
   Widget build(BuildContext context) {
-    final today = DateTime.now();
-    final shifts = data
-        .shiftsOn(today)
-        .where((shift) => shift.employeeId == data.currentUser.id)
-        .toList();
-    return ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        _Header(company: data.companyName, user: data.currentUser),
-        const SizedBox(height: 28),
-        Text('Zdravo, ${data.currentUser.name}.', style: _titleStyle),
-        const SizedBox(height: 20),
-        if (shifts.isEmpty)
-          const _Card(child: Text('Za danes ni shranjene izmene.'))
-        else
-          ...shifts.map(
-            (shift) => Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: _ShiftCard(
-                shift: shift,
-                onToggleShift: () => onToggleShift(shift),
-              ),
-            ),
-          ),
-        _Card(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Ta mesec', style: _mutedStyle),
-              const SizedBox(height: 8),
-              Text(
-                '${data.monthlyHours(DateTime.now()).toStringAsFixed(0)} h',
-                style: _sectionStyle,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 24),
-        const Text('Moje zahteve', style: _sectionStyle),
-        const SizedBox(height: 10),
-        if (data.requests.isEmpty)
-          const _Card(child: Text('Trenutno ni zahtev.'))
-        else
-          ...data.requests.map(
-            (request) => Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: _RequestCard(request: request),
-            ),
-          ),
-      ],
+    final firstDay = selectedDate.subtract(
+      Duration(days: selectedDate.weekday - DateTime.monday),
     );
-  }
-}
-
-/// Displays one database shift and persists its clock-in/out action.
-class _ShiftCard extends StatelessWidget {
-  const _ShiftCard({required this.shift, required this.onToggleShift});
-
-  final ShiftRecord shift;
-  final VoidCallback onToggleShift;
-
-  @override
-  Widget build(BuildContext context) {
-    return _Card(
-      color: const Color(0xFFE8EDDF),
+    final lastDay = firstDay.add(const Duration(days: 6));
+    return _OutlinedCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(_formatDate(shift.startsAt).toUpperCase(), style: _mutedStyle),
-          const SizedBox(height: 10),
-          Text(
-            '${_formatTime(shift.startsAt)}–${_formatTime(shift.endsAt)}',
-            style: _shiftStyle,
-          ),
-          const SizedBox(height: 8),
-          Text(shift.title),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              onPressed: onToggleShift,
-              child: Text(
-                shift.isStarted ? 'Zaključi delo' : 'Prijavi začetek dela',
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('Ta teden', style: _sectionTitleStyle),
+              TextButton.icon(
+                onPressed: onOpenCalendar,
+                iconAlignment: IconAlignment.end,
+                label: const Text('Odpri koledar'),
+                icon: const Icon(Icons.arrow_forward, size: 15),
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFF45634D),
+                  textStyle: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
-            ),
+            ],
+          ),
+          Text(_formatDateRange(firstDay, lastDay), style: _smallMutedStyle),
+          const SizedBox(height: 16),
+          Row(
+            children: List.generate(7, (index) {
+              final date = firstDay.add(Duration(days: index));
+              final isSelected = _sameDay(date, selectedDate);
+              final hasShifts = data.shiftsOn(date).isNotEmpty;
+              return Expanded(
+                child: Padding(
+                  padding: EdgeInsets.only(right: index == 6 ? 0 : 6),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () => onDateSelected(date),
+                    child: Container(
+                      height: 58,
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? const Color(0xFF45634D)
+                            : const Color(0xFFE8EDDF),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            _weekdayInitial(date.weekday),
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: isSelected
+                                  ? Colors.white70
+                                  : const Color(0xFF667268),
+                            ),
+                          ),
+                          Text(
+                            '${date.day}',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: isSelected
+                                  ? Colors.white
+                                  : const Color(0xFF303B34),
+                            ),
+                          ),
+                          if (hasShifts)
+                            Container(
+                              width: 4,
+                              height: 4,
+                              decoration: BoxDecoration(
+                                color: isSelected
+                                    ? Colors.white
+                                    : const Color(0xFF45634D),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            'Izmena: ${data.shiftsOn(selectedDate).length} · '
+            'prosto mesto: ${data.shiftsOn(selectedDate).where((shift) => shift.employeeId == null).length}',
+            style: _smallMutedStyle,
           ),
         ],
       ),
@@ -365,26 +414,172 @@ class _ShiftCard extends StatelessWidget {
   }
 }
 
-/// Lists database schedules without the interactive calendar added next.
-class _SchedulePage extends StatelessWidget {
-  const _SchedulePage({required this.data, required this.onToggleShift});
+/// Recreates the worker overview from the selected profile's database records.
+class _WorkerHome extends StatelessWidget {
+  const _WorkerHome({
+    required this.data,
+    required this.selectedDate,
+    required this.onDateSelected,
+    required this.onToggleShift,
+  });
 
   final DashboardData data;
+  final DateTime selectedDate;
+  final ValueChanged<DateTime> onDateSelected;
   final ValueChanged<ShiftRecord> onToggleShift;
 
   @override
   Widget build(BuildContext context) {
-    final shifts = data.shifts
-        .where(
-          (shift) =>
-              data.currentUser.role == UserRole.administrator ||
-              shift.employeeId == data.currentUser.id,
-        )
+    final userShifts = data
+        .shiftsOn(selectedDate)
+        .where((shift) => shift.employeeId == data.currentUser.id)
         .toList();
     return ListView(
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
       children: [
-        _Header(company: data.companyName, user: data.currentUser),
+        _BrandHeader(companyName: data.companyName, user: data.currentUser),
+        const SizedBox(height: 28),
+        Text('Zdravo, ${data.currentUser.name}.', style: _titleStyle),
+        const SizedBox(height: 20),
+        if (userShifts.isEmpty)
+          _EmptyCard(message: 'Za ${_formatLongDate(selectedDate)} ni izmene.')
+        else
+          ...userShifts.map(
+            (shift) => Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _ShiftCard(
+                shift: shift,
+                coworkers: data.shiftsOn(selectedDate),
+                onToggleShift: () => onToggleShift(shift),
+              ),
+            ),
+          ),
+        const SizedBox(height: 8),
+        _MonthlyHoursCard(
+          hours: data.monthlyHours(DateTime.now()),
+          month: DateTime.now(),
+        ),
+        const SizedBox(height: 28),
+        Text('Moje zahteve', style: _sectionTitleStyle),
+        const SizedBox(height: 12),
+        if (data.requests.isEmpty)
+          const _EmptyCard(message: 'Trenutno nimaš zahtev.')
+        else
+          ...data.requests.map(
+            (request) => Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _RequestCard(request: request),
+            ),
+          ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: () => onDateSelected(DateTime.now()),
+          icon: const Icon(Icons.calendar_month_outlined),
+          label: const Text('Prikaži današnjo izmeno'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Shows one shift and saves its clock-in or clock-out state through the repository.
+class _ShiftCard extends StatelessWidget {
+  const _ShiftCard({
+    required this.shift,
+    required this.coworkers,
+    required this.onToggleShift,
+  });
+
+  final ShiftRecord shift;
+  final List<ShiftRecord> coworkers;
+  final VoidCallback onToggleShift;
+
+  @override
+  Widget build(BuildContext context) {
+    final otherWorkers = coworkers
+        .where(
+          (other) =>
+              other.employeeId != null &&
+              other.employeeId != shift.employeeId &&
+              other.employeeName != null,
+        )
+        .map((other) => other.employeeName)
+        .toSet()
+        .join(', ');
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFE8EDDF),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE0E2D8)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _formatShortDate(shift.startsAt).toUpperCase(),
+            style: const TextStyle(
+              color: Color(0xFF45634D),
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '${_formatTime(shift.startsAt)}–${_formatTime(shift.endsAt)}',
+            style: const TextStyle(
+              color: Color(0xFF45634D),
+              fontSize: 32,
+              fontWeight: FontWeight.w600,
+              height: 1.1,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            shift.title,
+            style: const TextStyle(fontWeight: FontWeight.w500),
+          ),
+          if (otherWorkers.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text('S tabo delajo $otherWorkers.', style: _mutedStyle),
+          ],
+          const SizedBox(height: 8),
+          _PrimaryButton(
+            label: shift.isStarted ? 'Zaključi delo' : 'Prijavi začetek dela',
+            onPressed: onToggleShift,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Shows a database-backed month view and shifts for the selected date.
+class _CalendarPage extends StatelessWidget {
+  const _CalendarPage({
+    required this.data,
+    required this.selectedDate,
+    required this.onDateSelected,
+    required this.onToggleShift,
+  });
+
+  final DashboardData data;
+  final DateTime selectedDate;
+  final ValueChanged<DateTime> onDateSelected;
+  final ValueChanged<ShiftRecord> onToggleShift;
+
+  @override
+  Widget build(BuildContext context) {
+    final shifts = data.shiftsOn(selectedDate);
+    final visibleShifts = data.currentUser.role == UserRole.worker
+        ? shifts
+              .where((shift) => shift.employeeId == data.currentUser.id)
+              .toList()
+        : shifts;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+      children: [
+        _BrandHeader(companyName: data.companyName, user: data.currentUser),
         const SizedBox(height: 28),
         Text(
           data.currentUser.role == UserRole.administrator
@@ -393,47 +588,29 @@ class _SchedulePage extends StatelessWidget {
           style: _titleStyle,
         ),
         const SizedBox(height: 12),
-        if (shifts.isEmpty)
-          const _Card(child: Text('V bazi še ni shranjenih izmen.'))
+        _OutlinedCard(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: CalendarDatePicker(
+            key: const ValueKey('shift-calendar'),
+            initialDate: selectedDate,
+            firstDate: DateTime(2000),
+            lastDate: DateTime(2100),
+            onDateChanged: onDateSelected,
+          ),
+        ),
+        const SizedBox(height: 20),
+        Text(_formatLongDate(selectedDate), style: _sectionTitleStyle),
+        const SizedBox(height: 12),
+        if (visibleShifts.isEmpty)
+          const _EmptyCard(message: 'Za izbrani dan ni shranjenih izmen.')
         else
-          ...shifts.map(
+          ...visibleShifts.map(
             (shift) => Padding(
               padding: const EdgeInsets.only(bottom: 10),
-              child: _Card(
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '${_formatDate(shift.startsAt)} · '
-                            '${_formatTime(shift.startsAt)}–'
-                            '${_formatTime(shift.endsAt)}',
-                            style: const TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            [
-                              shift.title,
-                              shift.employeeName ?? 'Prosto mesto',
-                            ].join(' · '),
-                            style: _mutedStyle,
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (shift.employeeId == data.currentUser.id)
-                      IconButton(
-                        onPressed: () => onToggleShift(shift),
-                        icon: Icon(
-                          shift.isStarted
-                              ? Icons.stop_circle_outlined
-                              : Icons.play_circle_outline,
-                        ),
-                      ),
-                  ],
-                ),
+              child: _ScheduleItem(
+                shift: shift,
+                onToggleShift: () => onToggleShift(shift),
+                showEmployee: data.currentUser.role == UserRole.administrator,
               ),
             ),
           ),
@@ -442,7 +619,64 @@ class _SchedulePage extends StatelessWidget {
   }
 }
 
-/// Lists employee profiles loaded from SQLite.
+/// Shows one selected-day schedule item from the local database.
+class _ScheduleItem extends StatelessWidget {
+  const _ScheduleItem({
+    required this.shift,
+    required this.onToggleShift,
+    required this.showEmployee,
+  });
+
+  final ShiftRecord shift;
+  final VoidCallback onToggleShift;
+  final bool showEmployee;
+
+  @override
+  Widget build(BuildContext context) {
+    return _OutlinedCard(
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${_formatTime(shift.startsAt)}–${_formatTime(shift.endsAt)}',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  [
+                    shift.title,
+                    if (showEmployee) shift.employeeName ?? 'Prosto mesto',
+                  ].join(' · '),
+                  style: _mutedStyle,
+                ),
+              ],
+            ),
+          ),
+          if (shift.employeeId == null)
+            const Icon(Icons.person_add_alt_1, color: Color(0xFF94613D))
+          else if (!showEmployee)
+            IconButton(
+              tooltip: shift.isStarted
+                  ? 'Zaključi delo'
+                  : 'Prijavi začetek dela',
+              onPressed: onToggleShift,
+              icon: Icon(
+                shift.isStarted
+                    ? Icons.stop_circle_outlined
+                    : Icons.play_circle_outline,
+                color: const Color(0xFF45634D),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Lists worker profiles from the database for the current company.
 class _EmployeesPage extends StatelessWidget {
   const _EmployeesPage({required this.data});
 
@@ -453,20 +687,20 @@ class _EmployeesPage extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
-        _Header(company: data.companyName, user: data.currentUser),
+        _BrandHeader(companyName: data.companyName, user: data.currentUser),
         const SizedBox(height: 28),
-        const Text('Zaposleni', style: _titleStyle),
+        Text('Zaposleni', style: _titleStyle),
         const SizedBox(height: 12),
         ...data.employees.map(
           (employee) => Padding(
             padding: const EdgeInsets.only(bottom: 10),
-            child: _Card(
+            child: _OutlinedCard(
               child: Row(
                 children: [
-                  const Icon(Icons.person_outline),
+                  const Icon(Icons.person_outline, color: Color(0xFF45634D)),
                   const SizedBox(width: 12),
                   Expanded(child: Text(employee.name)),
-                  Text(employee.roleLabel, style: _mutedStyle),
+                  Text(employee.roleLabel, style: _smallMutedStyle),
                 ],
               ),
             ),
@@ -477,7 +711,7 @@ class _EmployeesPage extends StatelessWidget {
   }
 }
 
-/// Lists requests from SQLite that belong to or need action for this profile.
+/// Lists requests selected for the active account from the database.
 class _RequestsPage extends StatelessWidget {
   const _RequestsPage({required this.data});
 
@@ -488,12 +722,12 @@ class _RequestsPage extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
-        _Header(company: data.companyName, user: data.currentUser),
+        _BrandHeader(companyName: data.companyName, user: data.currentUser),
         const SizedBox(height: 28),
-        const Text('Menjave', style: _titleStyle),
+        Text('Menjave', style: _titleStyle),
         const SizedBox(height: 12),
         if (data.requests.isEmpty)
-          const _Card(child: Text('Trenutno ni zahtev.'))
+          const _EmptyCard(message: 'Trenutno ni zahtev.')
         else
           ...data.requests.map(
             (request) => Padding(
@@ -506,7 +740,7 @@ class _RequestsPage extends StatelessWidget {
   }
 }
 
-/// Lets the user switch between profile records from SQLite.
+/// Lets the user switch between the sample accounts stored in SQLite.
 class _MorePage extends StatelessWidget {
   const _MorePage({
     required this.users,
@@ -525,30 +759,40 @@ class _MorePage extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
-        _Header(company: companyName, user: currentUser),
+        _BrandHeader(companyName: companyName, user: currentUser),
         const SizedBox(height: 28),
-        const Text('Več', style: _titleStyle),
-        const SizedBox(height: 12),
-        _Card(
-          child: Material(
-            color: Colors.transparent,
-            child: RadioGroup<AppUser>(
-              groupValue: currentUser,
-              onChanged: (user) {
-                if (user != null) onUserSelected(user);
-              },
-              child: Column(
-                children: users
-                    .map(
-                      (user) => RadioListTile<AppUser>(
-                        value: user,
-                        title: Text(user.name),
-                        subtitle: Text(user.roleLabel),
-                      ),
-                    )
-                    .toList(),
+        Text('Več', style: _titleStyle),
+        const SizedBox(height: 20),
+        _OutlinedCard(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(8, 8, 8, 4),
+                child: Text('Izberi profil', style: _sectionTitleStyle),
               ),
-            ),
+              RadioGroup<AppUser>(
+                groupValue: currentUser,
+                onChanged: (user) {
+                  if (user != null) onUserSelected(user);
+                },
+                child: Material(
+                  color: Colors.transparent,
+                  child: Column(
+                    children: users
+                        .map(
+                          (user) => RadioListTile<AppUser>(
+                            value: user,
+                            title: Text(user.name),
+                            subtitle: Text(user.roleLabel),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ],
@@ -556,11 +800,11 @@ class _MorePage extends StatelessWidget {
   }
 }
 
-/// Shows the cafe and profile labels stored in the database.
-class _Header extends StatelessWidget {
-  const _Header({required this.company, required this.user});
+/// Shows the company name, account name and role from the database.
+class _BrandHeader extends StatelessWidget {
+  const _BrandHeader({required this.companyName, required this.user});
 
-  final String company;
+  final String companyName;
   final AppUser user;
 
   @override
@@ -571,41 +815,107 @@ class _Header extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Shifty', style: _brandStyle),
-              Text('$company · ${user.roleLabel}', style: _mutedStyle),
+              const Text(
+                'Shifty',
+                style: TextStyle(
+                  color: Color(0xFF45634D),
+                  fontSize: 28,
+                  fontWeight: FontWeight.w700,
+                  height: 1.1,
+                ),
+              ),
+              Text('$companyName · ${user.roleLabel}', style: _mutedStyle),
             ],
           ),
         ),
-        const Icon(Icons.notifications_none, color: Color(0xFF45634D)),
+        Container(
+          width: 48,
+          height: 48,
+          decoration: const BoxDecoration(
+            color: Color(0xFFE8EDDF),
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(Icons.notifications_none, color: Color(0xFF45634D)),
+        ),
       ],
     );
   }
 }
 
-/// Displays one data-backed count tile on the admin dashboard.
-class _Metric extends StatelessWidget {
-  const _Metric({required this.value, required this.label});
+/// Shows an employee or unassigned-shift count from database records.
+class _MetricCard extends StatelessWidget {
+  const _MetricCard({
+    required this.value,
+    required this.label,
+    required this.background,
+    required this.foreground,
+  });
 
   final String value;
   final String label;
+  final Color background;
+  final Color foreground;
 
   @override
   Widget build(BuildContext context) {
-    return _Card(
-      color: const Color(0xFFE8EDDF),
+    return Container(
+      height: 88,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(18),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(value, style: _shiftStyle),
+          Text(
+            value,
+            style: TextStyle(color: foreground, fontSize: 26, height: 1),
+          ),
           const SizedBox(height: 8),
-          Text(label, style: _mutedStyle),
+          Text(label, style: TextStyle(color: foreground, fontSize: 12)),
         ],
       ),
     );
   }
 }
 
-/// Displays one request record from the database.
+/// Shows one request title, details and status loaded from SQLite.
+class _PendingItem extends StatelessWidget {
+  const _PendingItem({required this.request});
+
+  final DashboardRequest request;
+
+  @override
+  Widget build(BuildContext context) {
+    return _OutlinedCard(
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  request.title,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(request.description, style: _smallMutedStyle),
+              ],
+            ),
+          ),
+          const Icon(Icons.chevron_right, color: Color(0xFF758077)),
+        ],
+      ),
+    );
+  }
+}
+
+/// Shows one worker request directly from its database record.
 class _RequestCard extends StatelessWidget {
   const _RequestCard({required this.request});
 
@@ -613,25 +923,80 @@ class _RequestCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return _Card(
+    return _OutlinedCard(
+      padding: const EdgeInsets.all(15),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '${request.title} · ${_formatDate(request.date)}',
-            style: const TextStyle(fontWeight: FontWeight.w600),
+            '${request.title} · ${_formatShortDate(request.date)}',
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
           ),
-          const SizedBox(height: 8),
-          Text(request.description, style: _mutedStyle),
-          const SizedBox(height: 6),
-          Text(request.status, style: _mutedStyle),
+          const SizedBox(height: 10),
+          Text(
+            request.status,
+            style: const TextStyle(
+              color: Color(0xFF9A5A31),
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
         ],
       ),
     );
   }
 }
 
-/// Shows a database error and allows the user to retry loading profiles.
+/// Shows monthly hours calculated from stored shifts.
+class _MonthlyHoursCard extends StatelessWidget {
+  const _MonthlyHoursCard({required this.hours, required this.month});
+
+  final double hours;
+  final DateTime month;
+
+  @override
+  Widget build(BuildContext context) {
+    return _OutlinedCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Ta mesec', style: _mutedStyle),
+          const SizedBox(height: 8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                '${hours.toStringAsFixed(hours.truncateToDouble() == hours ? 0 : 1)} h',
+                style: const TextStyle(
+                  color: Color(0xFF45634D),
+                  fontSize: 28,
+                  fontWeight: FontWeight.w700,
+                  height: 1,
+                ),
+              ),
+              Text(_monthName(month.month), style: _smallMutedStyle),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Shows an empty or loading-independent message in a bordered card.
+class _EmptyCard extends StatelessWidget {
+  const _EmptyCard({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return _OutlinedCard(child: Text(message, style: _mutedStyle));
+  }
+}
+
+/// Displays a clear database failure message and retry action.
 class _ErrorState extends StatelessWidget {
   const _ErrorState({required this.error, required this.onRetry});
 
@@ -646,9 +1011,15 @@ class _ErrorState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            const Icon(Icons.error_outline, color: Color(0xFF9A5A31), size: 36),
+            const SizedBox(height: 12),
             const Text('Podatkov ni bilo mogoče naložiti.'),
             const SizedBox(height: 8),
-            Text('$error', textAlign: TextAlign.center, style: _mutedStyle),
+            Text(
+              '$error',
+              textAlign: TextAlign.center,
+              style: _smallMutedStyle,
+            ),
             const SizedBox(height: 16),
             FilledButton(
               onPressed: onRetry,
@@ -661,15 +1032,33 @@ class _ErrorState extends StatelessWidget {
   }
 }
 
-/// Draws the role-specific bottom menu.
-class _BottomMenu extends StatelessWidget {
-  const _BottomMenu({
-    required this.destinations,
+/// Explains that the selected local database currently has no profiles.
+class _EmptyState extends StatelessWidget {
+  const _EmptyState();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Center(
+      child: Padding(
+        padding: EdgeInsets.all(24),
+        child: Text(
+          'V lokalni bazi še ni profilov.',
+          textAlign: TextAlign.center,
+        ),
+      ),
+    );
+  }
+}
+
+/// Draws the role-specific bottom navigation bar.
+class _BottomNavigation extends StatelessWidget {
+  const _BottomNavigation({
+    required this.items,
     required this.selectedIndex,
     required this.onSelected,
   });
 
-  final List<_Destination> destinations;
+  final List<_NavigationItem> items;
   final int selectedIndex;
   final ValueChanged<int> onSelected;
 
@@ -680,8 +1069,8 @@ class _BottomMenu extends StatelessWidget {
       child: SizedBox(
         height: 72,
         child: Row(
-          children: List.generate(destinations.length, (index) {
-            final item = destinations[index];
+          children: List.generate(items.length, (index) {
+            final item = items[index];
             final selected = index == selectedIndex;
             return Expanded(
               child: InkWell(
@@ -689,19 +1078,34 @@ class _BottomMenu extends StatelessWidget {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(
-                      item.icon,
-                      color: selected
-                          ? const Color(0xFF45634D)
-                          : const Color(0xFF758077),
+                    Container(
+                      width: 64,
+                      height: 30,
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? const Color(0xFFE2E9D7)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Icon(
+                        item.icon,
+                        color: selected
+                            ? const Color(0xFF45634D)
+                            : const Color(0xFF758077),
+                        size: 22,
+                      ),
                     ),
+                    const SizedBox(height: 3),
                     Text(
                       item.label,
                       style: TextStyle(
                         color: selected
                             ? const Color(0xFF45634D)
-                            : const Color(0xFF758077),
+                            : const Color(0xFF68736B),
                         fontSize: 11,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w400,
                       ),
                     ),
                   ],
@@ -715,19 +1119,22 @@ class _BottomMenu extends StatelessWidget {
   }
 }
 
-/// Draws a shared dashboard card.
-class _Card extends StatelessWidget {
-  const _Card({required this.child, this.color = Colors.white});
+/// Draws the white surface used for dashboard and calendar cards.
+class _OutlinedCard extends StatelessWidget {
+  const _OutlinedCard({
+    required this.child,
+    this.padding = const EdgeInsets.all(15),
+  });
 
   final Widget child;
-  final Color color;
+  final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: padding,
       decoration: BoxDecoration(
-        color: color,
+        color: Colors.white,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: const Color(0xFFE0E2D8)),
       ),
@@ -736,23 +1143,74 @@ class _Card extends StatelessWidget {
   }
 }
 
-/// Formats dates in Slovenian for the static sections.
-String _formatDate(DateTime date) =>
-    '${date.day}. ${_monthName(date.month)} ${date.year}';
+/// Draws filled actions and keeps their behavior in the parent state.
+class _PrimaryButton extends StatelessWidget {
+  const _PrimaryButton({
+    required this.label,
+    required this.onPressed,
+    this.icon,
+  });
 
-/// Formats times stored with database shift records.
-String _formatTime(DateTime date) =>
-    '${date.hour.toString().padLeft(2, '0')}:'
-    '${date.minute.toString().padLeft(2, '0')}';
+  final String label;
+  final VoidCallback onPressed;
+  final IconData? icon;
 
-/// Describes the week containing the selected current day.
-String _weekDescription(DateTime date) {
-  final monday = date.subtract(Duration(days: date.weekday - DateTime.monday));
-  final sunday = monday.add(const Duration(days: 6));
-  return '${monday.day}.–${sunday.day}. ${_monthName(sunday.month)}';
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 48,
+      width: double.infinity,
+      child: FilledButton(
+        onPressed: onPressed,
+        style: FilledButton.styleFrom(
+          backgroundColor: const Color(0xFF45634D),
+          foregroundColor: Colors.white,
+          shape: const StadiumBorder(),
+        ),
+        child: icon == null
+            ? Text(label, style: const TextStyle(fontWeight: FontWeight.w600))
+            : Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, size: 18),
+                  const SizedBox(width: 6),
+                  Text(
+                    label,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
 }
 
-/// Returns a Slovenian month label.
+/// Formats a day in Slovenian for the selected dashboard date.
+String _formatLongDate(DateTime date) {
+  return '${_weekdayName(date.weekday)}, ${date.day}. ${_monthName(date.month)} '
+      '${date.year}';
+}
+
+/// Formats a short day and month for shift and request rows.
+String _formatShortDate(DateTime date) =>
+    '${date.day}. ${_monthName(date.month)}';
+
+/// Formats a compact Slovenian date range for the week preview.
+String _formatDateRange(DateTime start, DateTime end) {
+  if (start.month == end.month) {
+    return '${start.day}.–${end.day}. ${_monthName(end.month)}';
+  }
+  return '${start.day}. ${_monthName(start.month)}–'
+      '${end.day}. ${_monthName(end.month)}';
+}
+
+/// Formats a shift time with two digits per component.
+String _formatTime(DateTime time) {
+  return '${time.hour.toString().padLeft(2, '0')}:'
+      '${time.minute.toString().padLeft(2, '0')}';
+}
+
+/// Returns the localized month label used by dashboard headings.
 String _monthName(int month) => const [
   'januar',
   'februar',
@@ -768,24 +1226,40 @@ String _monthName(int month) => const [
   'december',
 ][month - 1];
 
-const _brandStyle = TextStyle(
-  color: Color(0xFF45634D),
-  fontSize: 28,
-  fontWeight: FontWeight.w700,
-);
+/// Returns a Slovenian weekday name for dashboard dates.
+String _weekdayName(int weekday) => const [
+  'ponedeljek',
+  'torek',
+  'sreda',
+  'četrtek',
+  'petek',
+  'sobota',
+  'nedelja',
+][weekday - 1];
+
+/// Returns the short weekday label used in the week preview.
+String _weekdayInitial(int weekday) =>
+    const ['P', 'T', 'S', 'Č', 'P', 'S', 'N'][weekday - 1];
+
+/// Compares dates without considering their time component.
+bool _sameDay(DateTime first, DateTime second) {
+  return first.year == second.year &&
+      first.month == second.month &&
+      first.day == second.day;
+}
+
 const _titleStyle = TextStyle(
   color: Color(0xFF303B34),
   fontSize: 26,
   fontWeight: FontWeight.w700,
+  height: 1.15,
 );
-const _sectionStyle = TextStyle(
+
+const _sectionTitleStyle = TextStyle(
   color: Color(0xFF303B34),
   fontSize: 17,
   fontWeight: FontWeight.w600,
 );
-const _shiftStyle = TextStyle(
-  color: Color(0xFF45634D),
-  fontSize: 26,
-  fontWeight: FontWeight.w600,
-);
+
 const _mutedStyle = TextStyle(color: Color(0xFF6D776F), fontSize: 13);
+const _smallMutedStyle = TextStyle(color: Color(0xFF6D776F), fontSize: 11);
