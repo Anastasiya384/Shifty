@@ -12,6 +12,18 @@ abstract interface class DashboardRepository {
   /// Persists a shift's started state.
   Future<void> setShiftStarted(int shiftId, bool isStarted);
 
+  /// Loads a worker's selected week and their next confirmed shift.
+  Future<WorkerScheduleWeek> loadWorkerScheduleWeek(
+    AppUser user,
+    DateTime selectedDate,
+  );
+
+  /// Registers a worker for an unassigned shift matching their work role.
+  Future<void> signUpForShift(AppUser user, int shiftId);
+
+  /// Withdraws a worker's signup while the shift is awaiting confirmation.
+  Future<void> withdrawShiftSignup(AppUser user, int shiftId);
+
   /// Loads company hours, job roles and its saved weekly templates.
   Future<WeeklyTemplateOverview> loadWeeklyTemplateOverview(String companyId);
 

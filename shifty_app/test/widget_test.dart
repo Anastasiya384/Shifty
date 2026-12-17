@@ -8,6 +8,7 @@ import 'package:shifty_app/models/dashboard_data.dart';
 import 'package:shifty_app/models/weekly_template.dart';
 import 'package:shifty_app/screens/home_screen.dart';
 import 'package:shifty_app/screens/weekly_template_screen.dart';
+import 'package:shifty_app/screens/worker_schedule_screen.dart';
 import 'package:shifty_app/services/dashboard_repository.dart';
 import 'package:shifty_app/services/local_dashboard_repository.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -29,6 +30,17 @@ void main() {
             CREATE TABLE companies (
               id TEXT PRIMARY KEY,
               name TEXT NOT NULL
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE shifts (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              company_id TEXT NOT NULL,
+              employee_id TEXT,
+              title TEXT NOT NULL,
+              starts_at TEXT NOT NULL,
+              ends_at TEXT NOT NULL,
+              is_started INTEGER NOT NULL DEFAULT 0
             )
           ''');
           await db.insert('companies', {'id': 'company_1', 'name': 'Kavarna1'});
@@ -70,6 +82,17 @@ void main() {
           await db.execute(
             'CREATE TABLE companies (id TEXT PRIMARY KEY, name TEXT NOT NULL)',
           );
+          await db.execute('''
+            CREATE TABLE shifts (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              company_id TEXT NOT NULL,
+              employee_id TEXT,
+              title TEXT NOT NULL,
+              starts_at TEXT NOT NULL,
+              ends_at TEXT NOT NULL,
+              is_started INTEGER NOT NULL DEFAULT 0
+            )
+          ''');
           await db.execute('''
             CREATE TABLE work_roles (
               id TEXT PRIMARY KEY,
@@ -304,6 +327,221 @@ void main() {
     );
   });
 
+  test(
+    'workers can sign up for matching shifts and withdraw before approval',
+    () async {
+      final repository = _createRepository();
+      addTearDown(repository.close);
+      final overview = await repository.loadWeeklyTemplateOverview('company_1');
+      final worker = (await repository.loadUsers()).singleWhere(
+        (user) => user.name == 'Delavec1',
+      );
+      final roleOne = overview.workRoles.singleWhere(
+        (role) => role.name == 'Vloga1',
+      );
+      final roleTwo = overview.workRoles.singleWhere(
+        (role) => role.name == 'Vloga2',
+      );
+      final templateId = await repository.saveWeeklyTemplate(
+        'company_1',
+        WeeklyTemplate(
+          id: null,
+          name: 'Prijave delavcev',
+          shifts: [
+            WeeklyTemplateShift(
+              weekday: DateTime.monday,
+              startMinute: 9 * 60,
+              endMinute: 14 * 60,
+              roleId: roleOne.id,
+              roleName: roleOne.name,
+            ),
+            WeeklyTemplateShift(
+              weekday: DateTime.monday,
+              startMinute: 10 * 60,
+              endMinute: 16 * 60,
+              roleId: roleTwo.id,
+              roleName: roleTwo.name,
+            ),
+          ],
+        ),
+      );
+      final weekDate = DateTime(2027, 3, 8);
+      await repository.createScheduleFromTemplate(
+        companyId: 'company_1',
+        templateId: templateId,
+        selectedDate: weekDate,
+      );
+
+      final week = await repository.loadWorkerScheduleWeek(worker, weekDate);
+      expect(week.hasSchedule, isTrue);
+      expect(week.shifts, hasLength(2));
+      expect(week.nextConfirmedShift, isNotNull);
+      final wrongRoleShift = week.shifts.singleWhere(
+        (shift) => shift.title == roleOne.name,
+      );
+      final matchingShift = week.shifts.singleWhere(
+        (shift) => shift.title == roleTwo.name,
+      );
+      await expectLater(
+        repository.signUpForShift(worker, wrongRoleShift.id),
+        throwsA(isA<StateError>()),
+      );
+
+      await repository.signUpForShift(worker, matchingShift.id);
+      var refreshedWeek = await repository.loadWorkerScheduleWeek(
+        worker,
+        weekDate,
+      );
+      final signup = refreshedWeek.shifts.singleWhere(
+        (shift) => shift.id == matchingShift.id,
+      );
+      expect(signup.employeeId, worker.id);
+      expect(signup.isConfirmed, isFalse);
+
+      await repository.withdrawShiftSignup(worker, matchingShift.id);
+      refreshedWeek = await repository.loadWorkerScheduleWeek(worker, weekDate);
+      expect(
+        refreshedWeek.shifts
+            .singleWhere((shift) => shift.id == matchingShift.id)
+            .employeeId,
+        isNull,
+      );
+      expect(
+        (await repository.loadWorkerScheduleWeek(
+          worker,
+          DateTime(2026, 12, 7),
+        )).shifts.every((shift) => shift.employeeId == worker.id),
+        isTrue,
+      );
+      expect(
+        (await repository.loadWorkerScheduleWeek(
+          worker,
+          DateTime(2029, 1, 1),
+        )).hasSchedule,
+        isFalse,
+      );
+    },
+  );
+
+  testWidgets('worker schedule supports week browsing and pending signup', (
+    tester,
+  ) async {
+    final repository = _FakeDashboardRepository()
+      ..workerWeekHasSchedule = true
+      ..workerWeekShifts = [
+        ShiftRecord(
+          id: 21,
+          employeeId: null,
+          employeeName: null,
+          title: 'Vloga1',
+          startsAt: DateTime(2026, 12, 15, 9),
+          endsAt: DateTime(2026, 12, 15, 14),
+          isStarted: false,
+          isConfirmed: false,
+        ),
+        ShiftRecord(
+          id: 22,
+          employeeId: null,
+          employeeName: null,
+          title: 'Vloga2',
+          startsAt: DateTime(2026, 12, 18, 9),
+          endsAt: DateTime(2026, 12, 18, 14),
+          isStarted: false,
+          isConfirmed: false,
+        ),
+      ]
+      ..workerNextConfirmedShift = ShiftRecord(
+        id: 23,
+        employeeId: 'worker_1',
+        employeeName: 'Delavec1',
+        title: 'Vloga2',
+        startsAt: DateTime(2026, 12, 17, 12),
+        endsAt: DateTime(2026, 12, 17, 20),
+        isStarted: false,
+        isConfirmed: true,
+      );
+    final worker = (await repository.loadUsers()).last;
+    final now = DateTime(2026, 12, 17, 14, 22);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: WorkerScheduleScreen(
+            repository: repository,
+            user: worker,
+            companyName: 'Kavarna1',
+            clock: () => now,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Moj urnik'), findsOneWidget);
+    expect(find.text('TRENUTNI TEDEN'), findsOneWidget);
+    expect(find.text('Trenutna potrjena izmena'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Vloga ne ustreza'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Vloga ne ustreza'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Prijavi se na izmeno'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Prijavi se na izmeno'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Vaša izbira je zabeležena. Končni urnik mora potrditi vodja urnikov.',
+      ),
+      findsOneWidget,
+    );
+
+    await tester.scrollUntilVisible(
+      find.text('Umakni prijavo'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Umakni prijavo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Prijava je bila umaknjena.'), findsOneWidget);
+  });
+
+  testWidgets('worker sees no-plan notice and can return to today', (
+    tester,
+  ) async {
+    final repository = _FakeDashboardRepository();
+    final worker = (await repository.loadUsers()).last;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: WorkerScheduleScreen(
+            repository: repository,
+            user: worker,
+            companyName: 'Kavarna1',
+            clock: () => DateTime(2026, 12, 17, 14),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Ni še načrta dela za izbrano časovno obdobje.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Naslednji teden'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Ni še načrta dela za izbrano časovno obdobje.'),
+      findsOneWidget,
+    );
+    expect(find.text('Vrni se na danes'), findsOneWidget);
+  });
+
   testWidgets('weekly template screens save hours and a named shift', (
     tester,
   ) async {
@@ -478,6 +716,15 @@ void main() {
     expect(find.text('Zdravo, Delavec1.'), findsOneWidget);
     expect(find.text('Kavarna1 · Vloga2'), findsOneWidget);
 
+    await tester.tap(find.text('Moj urnik'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Ni še načrta dela za izbrano časovno obdobje.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Domov'));
+    await tester.pumpAndSettle();
+
     await tester.tap(find.text('Več'));
     await tester.pumpAndSettle();
     expect(find.text('Razpoložljivost'), findsOneWidget);
@@ -575,6 +822,9 @@ class _FakeDashboardRepository implements DashboardRepository {
   final List<WeeklyTemplate> _templates = [];
   int _nextTemplateId = 1;
   Object? scheduleCreationError;
+  bool workerWeekHasSchedule = false;
+  List<ShiftRecord> workerWeekShifts = [];
+  ShiftRecord? workerNextConfirmedShift;
 
   static const _users = [
     AppUser(
@@ -602,6 +852,7 @@ class _FakeDashboardRepository implements DashboardRepository {
       startsAt: DateTime(2026, 12, 17, 10),
       endsAt: DateTime(2026, 12, 17, 17),
       isStarted: false,
+      isConfirmed: true,
     ),
     ShiftRecord(
       id: 2,
@@ -611,6 +862,7 @@ class _FakeDashboardRepository implements DashboardRepository {
       startsAt: DateTime(2026, 12, 18, 14),
       endsAt: DateTime(2026, 12, 18, 20),
       isStarted: false,
+      isConfirmed: true,
     ),
   ];
 
@@ -630,6 +882,44 @@ class _FakeDashboardRepository implements DashboardRepository {
 
   @override
   Future<void> setShiftStarted(int shiftId, bool isStarted) async {}
+
+  @override
+  Future<WorkerScheduleWeek> loadWorkerScheduleWeek(
+    AppUser user,
+    DateTime selectedDate,
+  ) async {
+    return WorkerScheduleWeek(
+      shifts: List.of(workerWeekShifts),
+      hasSchedule: workerWeekHasSchedule,
+      nextConfirmedShift: workerNextConfirmedShift,
+    );
+  }
+
+  @override
+  Future<void> signUpForShift(AppUser user, int shiftId) async {
+    _updateWorkerShift(shiftId, user.id);
+  }
+
+  @override
+  Future<void> withdrawShiftSignup(AppUser user, int shiftId) async {
+    _updateWorkerShift(shiftId, null);
+  }
+
+  void _updateWorkerShift(int shiftId, String? employeeId) {
+    final index = workerWeekShifts.indexWhere((shift) => shift.id == shiftId);
+    if (index == -1) throw StateError('Izmena ni bila najdena.');
+    final shift = workerWeekShifts[index];
+    workerWeekShifts[index] = ShiftRecord(
+      id: shift.id,
+      employeeId: employeeId,
+      employeeName: employeeId == null ? null : 'Delavec1',
+      title: shift.title,
+      startsAt: shift.startsAt,
+      endsAt: shift.endsAt,
+      isStarted: shift.isStarted,
+      isConfirmed: shift.isConfirmed,
+    );
+  }
 
   @override
   Future<WeeklyTemplateOverview> loadWeeklyTemplateOverview(

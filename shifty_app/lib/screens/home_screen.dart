@@ -4,6 +4,7 @@ import '../models/dashboard_data.dart';
 import '../services/dashboard_repository.dart';
 import '../services/local_dashboard_repository.dart';
 import 'weekly_template_screen.dart';
+import 'worker_schedule_screen.dart';
 
 /// Loads dashboard data from the repository and routes between app sections.
 class HomeScreen extends StatefulWidget {
@@ -171,7 +172,14 @@ class _HomeScreenState extends State<HomeScreen> {
         },
       );
     }
-    if (destination == 'Urnik' || destination == 'Moj urnik') {
+    if (destination == 'Moj urnik') {
+      return WorkerScheduleScreen(
+        repository: _repository,
+        user: user,
+        companyName: data.companyName,
+      );
+    }
+    if (destination == 'Urnik') {
       return _CalendarPage(
         data: data,
         selectedDate: _selectedDate,
@@ -443,7 +451,10 @@ class _WorkerHome extends StatelessWidget {
   Widget build(BuildContext context) {
     final userShifts = data
         .shiftsOn(selectedDate)
-        .where((shift) => shift.employeeId == data.currentUser.id)
+        .where(
+          (shift) =>
+              shift.employeeId == data.currentUser.id && shift.isConfirmed,
+        )
         .toList();
     return ListView(
       padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
@@ -663,6 +674,15 @@ class _ScheduleItem extends StatelessWidget {
                   ].join(' · '),
                   style: _mutedStyle,
                 ),
+                if (showEmployee &&
+                    shift.employeeId != null &&
+                    !shift.isConfirmed) ...[
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Prijava čaka na potrditev vodje',
+                    style: _smallMutedStyle,
+                  ),
+                ],
               ],
             ),
           ),

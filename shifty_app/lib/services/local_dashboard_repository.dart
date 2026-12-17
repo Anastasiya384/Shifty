@@ -31,7 +31,7 @@ class LocalDashboardRepository implements DashboardRepository {
     return _factory.openDatabase(
       location,
       options: OpenDatabaseOptions(
-        version: 3,
+        version: 4,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
         },
@@ -66,7 +66,8 @@ class LocalDashboardRepository implements DashboardRepository {
         title TEXT NOT NULL,
         starts_at TEXT NOT NULL,
         ends_at TEXT NOT NULL,
-        is_started INTEGER NOT NULL DEFAULT 0
+        is_started INTEGER NOT NULL DEFAULT 0,
+        is_confirmed INTEGER NOT NULL DEFAULT 1
       )
     ''');
     await db.execute('''
@@ -96,6 +97,12 @@ class LocalDashboardRepository implements DashboardRepository {
       await _seedWorkRoles(db);
     } else if (oldVersion < 3) {
       await _migrateTemplateRoleCounts(db);
+    }
+    if (oldVersion < 4) {
+      await db.execute('''
+        ALTER TABLE shifts
+        ADD COLUMN is_confirmed INTEGER NOT NULL DEFAULT 1
+      ''');
     }
   }
 
@@ -424,6 +431,148 @@ class LocalDashboardRepository implements DashboardRepository {
   }
 
   @override
+  Future<WorkerScheduleWeek> loadWorkerScheduleWeek(
+    AppUser user,
+    DateTime selectedDate,
+  ) async {
+    if (user.role != UserRole.worker) {
+      throw ArgumentError('Tedenski urnik je namenjen delavskemu profilu.');
+    }
+    final db = await _database;
+    final monday = DateTime(
+      selectedDate.year,
+      selectedDate.month,
+      selectedDate.day,
+    ).subtract(Duration(days: selectedDate.weekday - DateTime.monday));
+    final sundayExclusive = monday.add(const Duration(days: 7));
+    final currentDate = _clock();
+    final currentMonday = DateTime(
+      currentDate.year,
+      currentDate.month,
+      currentDate.day,
+    ).subtract(Duration(days: currentDate.weekday - DateTime.monday));
+    final isPastWeek = monday.isBefore(currentMonday);
+    final scheduleRows = await db.rawQuery(
+      '''
+      SELECT shifts.*, users.name AS employee_name
+      FROM shifts
+      LEFT JOIN users ON users.id = shifts.employee_id
+      WHERE shifts.company_id = ?
+        AND shifts.starts_at < ?
+        AND shifts.ends_at > ?
+      ORDER BY shifts.starts_at, shifts.ends_at, shifts.id
+      ''',
+      [
+        user.companyId,
+        sundayExclusive.toIso8601String(),
+        monday.toIso8601String(),
+      ],
+    );
+    final allWeekShifts = scheduleRows.map(
+      (row) => ShiftRecord.fromMap(
+        row,
+        employeeName: row['employee_name'] as String?,
+      ),
+    );
+    final visibleShifts = allWeekShifts.where((shift) {
+      if (isPastWeek) return shift.employeeId == user.id;
+      return shift.employeeId == user.id ||
+          (shift.employeeId == null && !shift.isConfirmed);
+    }).toList();
+
+    final nextShiftRows = await db.query(
+      'shifts',
+      where: 'company_id = ? AND employee_id = ? AND is_confirmed = 1 AND ends_at > ?',
+      whereArgs: [user.companyId, user.id, currentDate.toIso8601String()],
+      orderBy: 'starts_at, ends_at',
+      limit: 1,
+    );
+    final nextShift = nextShiftRows.isEmpty
+        ? null
+        : ShiftRecord.fromMap(
+            nextShiftRows.single,
+            employeeName: user.name,
+          );
+    return WorkerScheduleWeek(
+      shifts: visibleShifts,
+      hasSchedule: scheduleRows.isNotEmpty,
+      nextConfirmedShift: nextShift,
+    );
+  }
+
+  @override
+  Future<void> signUpForShift(AppUser user, int shiftId) async {
+    if (user.role != UserRole.worker) {
+      throw ArgumentError('Samo delavec se lahko prijavi na izmeno.');
+    }
+    final db = await _database;
+    await db.transaction((transaction) async {
+      final users = await transaction.query(
+        'users',
+        columns: ['role_label'],
+        where: 'id = ? AND company_id = ? AND role = ?',
+        whereArgs: [user.id, user.companyId, 'worker'],
+        limit: 1,
+      );
+      if (users.isEmpty) {
+        throw StateError('Delavski profil ni bil najden.');
+      }
+      final shifts = await transaction.query(
+        'shifts',
+        where: 'id = ? AND company_id = ?',
+        whereArgs: [shiftId, user.companyId],
+        limit: 1,
+      );
+      if (shifts.isEmpty) {
+        throw StateError('Izmena ni bila najdena.');
+      }
+
+      final shift = shifts.single;
+      final startsAt = DateTime.parse(shift['starts_at']! as String);
+      if (shift['employee_id'] != null ||
+          shift['is_confirmed'] != 0 ||
+          !startsAt.isAfter(_clock())) {
+        throw StateError('Izmena ni več na voljo za prijavo.');
+      }
+      if (shift['title'] != users.single['role_label']) {
+        throw StateError('Za izmeno nimate ustrezne delovne vloge.');
+      }
+      final updatedRows = await transaction.update(
+        'shifts',
+        {'employee_id': user.id},
+        where: '''
+          id = ? AND company_id = ? AND employee_id IS NULL
+          AND is_confirmed = 0 AND starts_at > ?
+        ''',
+        whereArgs: [
+          shiftId,
+          user.companyId,
+          _clock().toIso8601String(),
+        ],
+      );
+      if (updatedRows == 0) {
+        throw StateError('Izmena ni več na voljo za prijavo.');
+      }
+    });
+  }
+
+  @override
+  Future<void> withdrawShiftSignup(AppUser user, int shiftId) async {
+    final db = await _database;
+    final updatedRows = await db.update(
+      'shifts',
+      {'employee_id': null},
+      where: '''
+        id = ? AND company_id = ? AND employee_id = ? AND is_confirmed = 0
+      ''',
+      whereArgs: [shiftId, user.companyId, user.id],
+    );
+    if (updatedRows == 0) {
+      throw StateError('Prijave ni več mogoče umakniti.');
+    }
+  }
+
+  @override
   Future<WeeklyTemplateOverview> loadWeeklyTemplateOverview(
     String companyId,
   ) async {
@@ -737,7 +886,6 @@ class LocalDashboardRepository implements DashboardRepository {
       if (overlappingShifts.isNotEmpty) {
         throw StateError('Izbrani teden že vsebuje izmene.');
       }
-
       var createdShifts = 0;
       for (final templateShift in template.shifts) {
         final shiftDate = monday.add(
@@ -768,6 +916,7 @@ class LocalDashboardRepository implements DashboardRepository {
           'starts_at': startsAt.toIso8601String(),
           'ends_at': endsAt.toIso8601String(),
           'is_started': 0,
+          'is_confirmed': 0,
         });
         createdShifts++;
       }

@@ -40,6 +40,7 @@ class ShiftRecord {
     required this.startsAt,
     required this.endsAt,
     required this.isStarted,
+    required this.isConfirmed,
   });
 
   final int id;
@@ -49,6 +50,7 @@ class ShiftRecord {
   final DateTime startsAt;
   final DateTime endsAt;
   final bool isStarted;
+  final bool isConfirmed;
 
   factory ShiftRecord.fromMap(
     Map<String, Object?> row, {
@@ -62,8 +64,22 @@ class ShiftRecord {
       startsAt: DateTime.parse(row['starts_at']! as String),
       endsAt: DateTime.parse(row['ends_at']! as String),
       isStarted: row['is_started'] == 1,
+      isConfirmed: row['is_confirmed'] == 1,
     );
   }
+}
+
+/// Contains the visible shifts and next approved shift for one worker's week.
+class WorkerScheduleWeek {
+  const WorkerScheduleWeek({
+    required this.shifts,
+    required this.hasSchedule,
+    required this.nextConfirmedShift,
+  });
+
+  final List<ShiftRecord> shifts;
+  final bool hasSchedule;
+  final ShiftRecord? nextConfirmedShift;
 }
 
 /// Stores one pending action shown on role-specific home screens.
@@ -127,6 +143,7 @@ class DashboardData {
         .where(
           (shift) =>
               shift.employeeId == currentUser.id &&
+              shift.isConfirmed &&
               shift.startsAt.year == month.year &&
               shift.startsAt.month == month.month,
         )
