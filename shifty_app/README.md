@@ -1,17 +1,16 @@
-# shifty_app
+# Shifty app
 
-A new Flutter project.
+## Firebase Authentication setup
 
-## Getting Started
+The app uses Firebase Authentication for email-and-password registration,
+sign-in, password reset, and sign-out. The app is connected to the Firebase
+project `shifty-54dd2` (`lib/firebase_options.dart` and
+`android/app/google-services.json`).
 
-This project is a starting point for a Flutter application.
+1. In the Firebase Console, open **Authentication** and make sure the
+   **Email/Password** sign-in method is enabled.
+2. Run `flutter pub get` and start the app with `flutter run`.
 
-A few resources to get you started if this is your first Flutter project:
-
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+After signing in, the app opens the home screen. Users can log out from the
+**Več** page. If Firebase cannot initialize, the app shows a setup message
+instead.

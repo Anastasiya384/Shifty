@@ -8,10 +8,13 @@ import 'worker_schedule_screen.dart';
 
 /// Loads dashboard data from the repository and routes between app sections.
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, this.repository});
+  const HomeScreen({super.key, this.repository, this.onSignOut});
 
   /// Allows tests or a future cloud repository to provide another data source.
   final DashboardRepository? repository;
+
+  /// Signs the user out; shows a log out button on the More page when set.
+  final Future<void> Function()? onSignOut;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -160,6 +163,7 @@ class _HomeScreenState extends State<HomeScreen> {
         currentUser: user,
         companyName: data.companyName,
         onUserSelected: _selectUser,
+        onSignOut: widget.onSignOut,
         onOpenWeeklyTemplate: () {
           Navigator.of(context).push(
             MaterialPageRoute<void>(
@@ -779,16 +783,19 @@ class _MorePage extends StatelessWidget {
     required this.companyName,
     required this.onUserSelected,
     required this.onOpenWeeklyTemplate,
+    this.onSignOut,
   });
 
   final List<AppUser> users;
   final AppUser currentUser;
   final String companyName;
   final ValueChanged<AppUser> onUserSelected;
+  final Future<void> Function()? onSignOut;
   final VoidCallback onOpenWeeklyTemplate;
 
   @override
   Widget build(BuildContext context) {
+    final signOut = onSignOut;
     final isAdministrator = currentUser.role == UserRole.administrator;
     final menuItems = isAdministrator
         ? [
@@ -880,8 +887,9 @@ class _MorePage extends StatelessWidget {
         ),
         const SizedBox(height: 24),
         _SecondaryButton(
+          key: const ValueKey('sign-out-button'),
           label: 'Odjava',
-          onPressed: () => _openTodo(context, 'Odjava'),
+          onPressed: signOut ?? () => _openTodo(context, 'Odjava'),
         ),
       ],
     );
@@ -1372,7 +1380,11 @@ class _PrimaryButton extends StatelessWidget {
 
 /// Draws the pale-green logout action used by the More page.
 class _SecondaryButton extends StatelessWidget {
-  const _SecondaryButton({required this.label, required this.onPressed});
+  const _SecondaryButton({
+    required this.label,
+    required this.onPressed,
+    super.key,
+  });
 
   final String label;
   final VoidCallback onPressed;

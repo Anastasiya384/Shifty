@@ -7,11 +7,14 @@ import 'firebase_options.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
+  Object? firebaseError;
+  try {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+  } catch (error) {
+    firebaseError = error;
+  }
 
-  print('Firebase initialized successfully!');
-
-  runApp(const ShiftyApp());
+  runApp(ShiftyApp(firebaseError: firebaseError));
 }

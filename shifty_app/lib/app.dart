@@ -1,10 +1,18 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'core/theme/app_theme.dart';
+import 'features/auth/screens/auth_gate.dart';
+import 'features/auth/screens/firebase_setup_screen.dart';
+import 'features/auth/services/firebase_authentication_service.dart';
 import 'screens/home_screen.dart';
 
 class ShiftyApp extends StatelessWidget {
-  const ShiftyApp({super.key});
+  const ShiftyApp({super.key, this.firebaseError});
+
+  /// Set when Firebase could not be initialized at startup.
+  final Object? firebaseError;
 
   @override
   Widget build(BuildContext context) {
@@ -18,20 +26,15 @@ class ShiftyApp extends StatelessWidget {
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
-      theme: ThemeData(
-        useMaterial3: true,
-        scaffoldBackgroundColor: const Color(0xFFF9F8F3),
-        colorScheme: const ColorScheme.light(
-          primary: Color(0xFF45634D),
-          onPrimary: Colors.white,
-          secondary: Color(0xFFE7EDDF),
-          surface: Color(0xFFF9F8F3),
-          onSurface: Color(0xFF303B34),
-          outline: Color(0xFFE0E2D8),
-        ),
-        fontFamily: 'Roboto',
-      ),
-      home: const HomeScreen(),
+      theme: AppTheme.lightTheme,
+      home: firebaseError != null
+          ? FirebaseSetupScreen(error: firebaseError!)
+          : AuthGate(
+              authenticationService: FirebaseAuthenticationService(
+                FirebaseAuth.instance,
+              ),
+              homeBuilder: (context, signOut) => HomeScreen(onSignOut: signOut),
+            ),
     );
   }
 }
